@@ -5,9 +5,15 @@ from __future__ import annotations
 import os
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+
+from jarvis.github.origins import (
+    DEFAULT_GITHUB_API_ORIGINS,
+    extract_origin,
+    normalize_origin,
+)
 
 DEFAULT_CONFIG_PATH = Path("config/config.toml")
 
@@ -23,7 +29,25 @@ _TOML_KEYS: dict[tuple[str, str], str] = {
 
 _ENV_KEYS: dict[str, str] = {
     name: f"JARVIS_{name.upper()}"
-    for name in ("app_name", "host", "port", "log_level", "db_path")
+    for name in (
+        "app_name",
+        "host",
+        "port",
+        "log_level",
+        "db_path",
+        "github_enabled",
+        "github_worker_enabled",
+        "github_app_id",
+        "github_installation_id",
+        "github_private_key_path",
+        "github_webhook_secret",
+        "github_webhook_max_bytes",
+        "github_api_base_url",
+        "github_allowed_api_origins",
+        "github_queue_poll_seconds",
+        "github_job_lease_seconds",
+        "github_max_attempts",
+    )
 }
 
 
@@ -36,6 +60,27 @@ class Settings:
     port: int = 8000
     log_level: str = "INFO"
     db_path: Path = Path("data/jarvis.db")
+    github_enabled: bool = False
+    github_worker_enabled: bool = False
+    github_app_id: str | None = None
+    github_installation_id: int | None = None
+    github_private_key_path: Path | None = None
+    github_webhook_secret: str | None = field(default=None, repr=False)
+    github_webhook_max_bytes: int = 1048576
+    github_api_base_url: str = "https://api.github.com"
+    github_allowed_api_origins: tuple[str, ...] = DEFAULT_GITHUB_API_ORIGINS
+    github_queue_poll_seconds: float = 5.0
+    github_job_lease_seconds: int = 600
+    github_max_attempts: int = 5
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "github_allowed_api_origins",
+            tuple(normalize_origin(origin) for origin in self.github_allowed_api_origins),
+        )
+        if self.github_worker_enabled and not self.github_enabled:
+            raise ValueError("github_worker_enabled requires github_enabled=True")
 
 
 def _read_toml(path: Path) -> dict[str, object]:
@@ -54,6 +99,18 @@ def _read_toml(path: Path) -> dict[str, object]:
     return values
 
 
+def _coerce_bool(value: object, name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off"}:
+            return False
+    raise ValueError(f"Invalid {name} value: {value!r}")
+
+
 def _coerce_port(value: object) -> int:
     if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
         raise ValueError(f"Invalid port value: {value!r}")
@@ -63,12 +120,66 @@ def _coerce_port(value: object) -> int:
         raise ValueError(f"Invalid port value: {value!r}") from exc
 
 
-def _coerce_path(value: object) -> Path:
+def _coerce_optional_int(value: object, name: str) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid {name} value: {value!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid {name} value: {value!r}") from exc
+
+
+def _coerce_required_int(value: object, name: str) -> int:
+    result = _coerce_optional_int(value, name)
+    if result is None:
+        raise ValueError(f"Invalid {name} value: {value!r}")
+    return result
+
+
+def _coerce_float(value: object, name: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid {name} value: {value!r}")
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid {name} value: {value!r}") from exc
+
+
+def _coerce_optional_str(value: object, name: str) -> str | None:
+    if value is None or value == "":
+        return None
+    return str(value)
+
+
+def _coerce_path(value: object, name: str = "database path") -> Path:
     if isinstance(value, Path):
         return value
     if isinstance(value, str):
         return Path(value)
-    raise ValueError(f"Invalid database path: {value!r}")
+    raise ValueError(f"Invalid {name}: {value!r}")
+
+
+def _coerce_optional_path(value: object, name: str) -> Path | None:
+    if value is None or value == "":
+        return None
+    return _coerce_path(value, name)
+
+
+def _coerce_origins(value: object) -> tuple[str, ...]:
+    if isinstance(value, str):
+        items = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        raise ValueError(f"Invalid github_allowed_api_origins value: {value!r}")
+    origins = tuple(
+        normalize_origin(str(item).strip()) for item in items if str(item).strip()
+    )
+    if not origins:
+        raise ValueError("github_allowed_api_origins must not be empty")
+    return origins
 
 
 def _resolve_path(
@@ -98,6 +209,40 @@ def _validate(settings: Settings) -> None:
         raise ValueError(f"port must be between 1 and 65535, got {settings.port}")
     if settings.log_level not in _VALID_LOG_LEVELS:
         raise ValueError(f"invalid log level: {settings.log_level}")
+    _validate_github(settings)
+
+
+def _validate_github(settings: Settings) -> None:
+    if settings.github_worker_enabled and not settings.github_enabled:
+        raise ValueError("github_worker_enabled requires github_enabled=True")
+    if settings.github_webhook_max_bytes < 1:
+        raise ValueError("github_webhook_max_bytes must be positive")
+    if settings.github_queue_poll_seconds <= 0:
+        raise ValueError("github_queue_poll_seconds must be positive")
+    if settings.github_job_lease_seconds <= 0:
+        raise ValueError("github_job_lease_seconds must be positive")
+    if settings.github_max_attempts < 1:
+        raise ValueError("github_max_attempts must be at least 1")
+
+    allowed = tuple(normalize_origin(origin) for origin in settings.github_allowed_api_origins)
+    if not allowed:
+        raise ValueError("github_allowed_api_origins must not be empty")
+    if extract_origin(settings.github_api_base_url) not in allowed:
+        raise ValueError("github_api_base_url origin is not explicitly trusted")
+
+    if not settings.github_enabled:
+        return
+    if not settings.github_app_id or not settings.github_app_id.strip():
+        raise ValueError("github_app_id is required when github_enabled=True")
+    if settings.github_installation_id is None or settings.github_installation_id <= 0:
+        raise ValueError("github_installation_id is required when github_enabled=True")
+    if (
+        settings.github_private_key_path is None
+        or not settings.github_private_key_path.is_file()
+    ):
+        raise ValueError("github_private_key_path must point to a readable private key file")
+    if not settings.github_webhook_secret:
+        raise ValueError("github_webhook_secret is required when github_enabled=True")
 
 
 def load_settings(
@@ -114,6 +259,18 @@ def load_settings(
         "port": 8000,
         "log_level": "INFO",
         "db_path": Path("data/jarvis.db"),
+        "github_enabled": False,
+        "github_worker_enabled": False,
+        "github_app_id": None,
+        "github_installation_id": None,
+        "github_private_key_path": None,
+        "github_webhook_secret": None,
+        "github_webhook_max_bytes": 1048576,
+        "github_api_base_url": "https://api.github.com",
+        "github_allowed_api_origins": DEFAULT_GITHUB_API_ORIGINS,
+        "github_queue_poll_seconds": 5.0,
+        "github_job_lease_seconds": 600,
+        "github_max_attempts": 5,
     }
     if path is not None:
         values.update(_read_toml(path))
@@ -127,6 +284,34 @@ def load_settings(
         port=_coerce_port(values["port"]),
         log_level=str(values["log_level"]).upper(),
         db_path=_coerce_path(values["db_path"]),
+        github_enabled=_coerce_bool(values["github_enabled"], "github_enabled"),
+        github_worker_enabled=_coerce_bool(
+            values["github_worker_enabled"], "github_worker_enabled"
+        ),
+        github_app_id=_coerce_optional_str(values["github_app_id"], "github_app_id"),
+        github_installation_id=_coerce_optional_int(
+            values["github_installation_id"], "github_installation_id"
+        ),
+        github_private_key_path=_coerce_optional_path(
+            values["github_private_key_path"], "github_private_key_path"
+        ),
+        github_webhook_secret=_coerce_optional_str(
+            values["github_webhook_secret"], "github_webhook_secret"
+        ),
+        github_webhook_max_bytes=_coerce_required_int(
+            values["github_webhook_max_bytes"], "github_webhook_max_bytes"
+        ),
+        github_api_base_url=str(values["github_api_base_url"]),
+        github_allowed_api_origins=_coerce_origins(values["github_allowed_api_origins"]),
+        github_queue_poll_seconds=_coerce_float(
+            values["github_queue_poll_seconds"], "github_queue_poll_seconds"
+        ),
+        github_job_lease_seconds=_coerce_required_int(
+            values["github_job_lease_seconds"], "github_job_lease_seconds"
+        ),
+        github_max_attempts=_coerce_required_int(
+            values["github_max_attempts"], "github_max_attempts"
+        ),
     )
     _validate(settings)
     return settings

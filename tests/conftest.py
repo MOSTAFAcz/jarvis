@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -39,4 +40,20 @@ def settings(tmp_path: Path) -> Settings:
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
     with TestClient(create_app(settings)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def github_settings(settings: Settings) -> Settings:
+    return replace(
+        settings,
+        github_enabled=True,
+        github_webhook_secret="test-webhook-secret",
+        github_webhook_max_bytes=1024,
+    )
+
+
+@pytest.fixture
+def github_client(github_settings: Settings) -> Iterator[TestClient]:
+    with TestClient(create_app(github_settings)) as test_client:
         yield test_client

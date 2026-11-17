@@ -1,5 +1,6 @@
 """Tests for configuration loading and validation."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -87,3 +88,92 @@ def test_get_settings_is_cached(
     second = get_settings()
     assert second is not first
     assert second.port == 7001
+
+
+def test_github_is_disabled_by_default() -> None:
+    settings = load_settings(environ={})
+    assert settings.github_enabled is False
+    assert settings.github_worker_enabled is False
+    assert settings.github_webhook_secret is None
+
+
+def test_worker_requires_github_enabled() -> None:
+    with pytest.raises(ValueError, match="github_worker_enabled requires github_enabled=True"):
+        load_settings(environ={"JARVIS_GITHUB_WORKER_ENABLED": "true"})
+
+
+def test_replace_cannot_bypass_worker_validation() -> None:
+    settings = load_settings(environ={})
+    with pytest.raises(ValueError, match="github_worker_enabled requires github_enabled=True"):
+        replace(settings, github_worker_enabled=True)
+
+
+def test_github_settings_are_loaded_from_environment(tmp_path: Path) -> None:
+    key = tmp_path / "app.pem"
+    key.write_text("private-key", encoding="utf-8")
+    settings = load_settings(
+        environ={
+            "JARVIS_GITHUB_ENABLED": "true",
+            "JARVIS_GITHUB_WORKER_ENABLED": "yes",
+            "JARVIS_GITHUB_APP_ID": "12345",
+            "JARVIS_GITHUB_INSTALLATION_ID": "67890",
+            "JARVIS_GITHUB_PRIVATE_KEY_PATH": str(key),
+            "JARVIS_GITHUB_WEBHOOK_SECRET": "webhook-secret",
+            "JARVIS_GITHUB_WEBHOOK_MAX_BYTES": "2048",
+            "JARVIS_GITHUB_API_BASE_URL": "https://ghe.example.com/",
+            "JARVIS_GITHUB_ALLOWED_API_ORIGINS": "https://api.github.com, https://ghe.example.com/",
+            "JARVIS_GITHUB_QUEUE_POLL_SECONDS": "2.5",
+            "JARVIS_GITHUB_JOB_LEASE_SECONDS": "120",
+            "JARVIS_GITHUB_MAX_ATTEMPTS": "3",
+        }
+    )
+    assert settings.github_enabled is True
+    assert settings.github_worker_enabled is True
+    assert settings.github_app_id == "12345"
+    assert settings.github_installation_id == 67890
+    assert settings.github_private_key_path == key
+    assert settings.github_webhook_secret == "webhook-secret"
+    assert settings.github_webhook_max_bytes == 2048
+    assert settings.github_api_base_url == "https://ghe.example.com/"
+    assert settings.github_allowed_api_origins == (
+        "https://api.github.com",
+        "https://ghe.example.com",
+    )
+    assert settings.github_queue_poll_seconds == 2.5
+    assert settings.github_job_lease_seconds == 120
+    assert settings.github_max_attempts == 3
+
+
+def test_github_enabled_requires_private_key_file(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="github_private_key_path"):
+        load_settings(
+            environ={
+                "JARVIS_GITHUB_ENABLED": "true",
+                "JARVIS_GITHUB_APP_ID": "12345",
+                "JARVIS_GITHUB_INSTALLATION_ID": "67890",
+                "JARVIS_GITHUB_WEBHOOK_SECRET": "webhook-secret",
+                "JARVIS_GITHUB_PRIVATE_KEY_PATH": str(tmp_path / "missing.pem"),
+            }
+        )
+
+
+def test_github_api_base_origin_must_be_explicitly_trusted() -> None:
+    with pytest.raises(ValueError, match="not explicitly trusted"):
+        load_settings(
+            environ={
+                "JARVIS_GITHUB_API_BASE_URL": "https://evil.example",
+                "JARVIS_GITHUB_ALLOWED_API_ORIGINS": "https://api.github.com",
+            }
+        )
+
+
+def test_github_origin_must_use_https() -> None:
+    with pytest.raises(ValueError, match="Invalid GitHub API origin"):
+        load_settings(
+            environ={"JARVIS_GITHUB_ALLOWED_API_ORIGINS": "http://api.github.com"}
+        )
+
+
+def test_webhook_secret_is_redacted_from_repr() -> None:
+    settings = Settings(github_webhook_secret="super-secret")
+    assert "super-secret" not in repr(settings)

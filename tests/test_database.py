@@ -16,15 +16,17 @@ def test_initialize_is_idempotent(settings: Settings) -> None:
     assert settings.db_path.is_file()
 
     with database.connection() as connection:
-        assert current_version(connection) == 1
-        rows = connection.execute("SELECT key, value FROM app_meta").fetchall()
-        assert len(rows) == 1
-        assert rows[0]["value"] == "jarvis-phase-1"
+        assert current_version(connection) == 2
+        rows = {row["key"]: row["value"] for row in connection.execute(
+            "SELECT key, value FROM app_meta"
+        )}
+        assert rows["initialized_by"] == "jarvis-phase-1"
+        assert rows["schema_phase"] == "2"
 
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 1
-        assert connection.execute("SELECT COUNT(*) FROM app_meta").fetchone()[0] == 1
+        assert current_version(connection) == 2
+        assert connection.execute("SELECT COUNT(*) FROM app_meta").fetchone()[0] == 2
 
 
 def test_connection_pragmas(settings: Settings) -> None:
@@ -85,3 +87,44 @@ def test_failed_migration_is_rolled_back(tmp_path: Path) -> None:
             connection.execute("SELECT 1 FROM t")
     finally:
         connection.close()
+
+
+def test_github_schema_enforces_lease_state(settings: Settings) -> None:
+    database = Database(settings.db_path)
+    database.initialize()
+    stamp = "2026-11-17T00:00:00+00:00"
+    with database.connection() as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert {"github_events", "github_jobs", "github_audit"} <= tables
+
+        connection.execute(
+            "INSERT INTO github_events "
+            "(delivery_id, event, repository, payload, received_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("d1", "push", "owner/repo", "{}", stamp),
+        )
+        connection.execute(
+            "INSERT INTO github_jobs "
+            "(delivery_id, kind, status, run_after, locked_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("d1", "record", "queued", stamp, None, stamp, stamp),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO github_jobs "
+                "(delivery_id, kind, status, run_after, locked_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("d1", "record", "running", stamp, None, stamp, stamp),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO github_jobs "
+                "(delivery_id, kind, status, run_after, locked_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("d1", "record", "queued", stamp, stamp, stamp, stamp),
+            )
