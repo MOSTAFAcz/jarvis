@@ -1,0 +1,24 @@
+[Unit]
+Description=JARVIS Assistant
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jarvis
+Group=jarvis
+WorkingDirectory=/opt/jarvis
+EnvironmentFile=/etc/jarvis/jarvis.env
+ExecStart=/opt/jarvis/.venv/bin/python -m jarvis.main
+Restart=always
+RestartSec=5
+MemoryMax=2G
+CPUQuota=100%
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/jarvis
+
+[Install]
+WantedBy=multi-user.target
