@@ -16,17 +16,44 @@ def test_initialize_is_idempotent(settings: Settings) -> None:
     assert settings.db_path.is_file()
 
     with database.connection() as connection:
-        assert current_version(connection) == 3
+        assert current_version(connection) == 4
         rows = {row["key"]: row["value"] for row in connection.execute(
             "SELECT key, value FROM app_meta"
         )}
         assert rows["initialized_by"] == "jarvis-phase-1"
-        assert rows["schema_phase"] == "3"
+        assert rows["schema_phase"] == "4"
 
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 3
+        assert current_version(connection) == 4
         assert connection.execute("SELECT COUNT(*) FROM app_meta").fetchone()[0] == 2
+
+
+def test_queue_indexes_support_hot_queries(settings: Settings) -> None:
+    database = Database(settings.db_path)
+    database.initialize()
+    stamp = "2026-11-18T00:00:00+00:00"
+    with database.connection() as connection:
+        indexes = {
+            str(row["name"])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        assert {
+            "idx_github_jobs_claim",
+            "idx_github_audit_delivery_outcome",
+            "idx_github_audit_event_outcome",
+            "idx_github_jobs_status_updated",
+        } <= indexes
+
+        plan = connection.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM github_jobs "
+            "WHERE status = 'queued' AND run_after <= ? ORDER BY run_after, id LIMIT 1",
+            (stamp,),
+        ).fetchall()
+        details = " ".join(str(row[3]) for row in plan)
+        assert "idx_github_jobs_claim" in details
 
 
 def test_connection_pragmas(settings: Settings) -> None:
