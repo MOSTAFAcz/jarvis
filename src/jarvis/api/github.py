@@ -85,7 +85,7 @@ def _parse_payload(raw_body: bytes) -> tuple[str, dict[str, Any]]:
         raise WebhookRequestError("invalid_encoding") from exc
     try:
         payload = json.loads(text, parse_constant=_reject_json_constant)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise WebhookRequestError("invalid_json") from exc
     if not isinstance(payload, dict):
         raise WebhookRequestError("payload_not_object")

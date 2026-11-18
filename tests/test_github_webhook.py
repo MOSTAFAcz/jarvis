@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from jarvis.core.config import Settings
+from jarvis.main import create_app
 
 SECRET = "test-webhook-secret"
 TABLES = ("github_events", "github_jobs", "github_audit")
@@ -116,6 +118,36 @@ def test_duplicate_delivery_does_not_create_duplicate_records(
     finally:
         connection.close()
     assert outcomes == ["accepted", "duplicate_delivery"]
+
+
+def test_repeated_replays_create_only_one_duplicate_audit_row(
+    github_client: TestClient,
+    github_settings: Settings,
+) -> None:
+    body = make_body()
+    request_headers = headers(body, str(uuid4()))
+
+    for _ in range(3):
+        response = github_client.post("/webhooks/github", content=body, headers=request_headers)
+        assert response.status_code == 202
+
+    assert counts(github_settings.db_path) == (1, 1, 2)
+
+
+def test_deeply_nested_signed_payload_is_rejected(github_settings: Settings) -> None:
+    body = b'{"note":' + b"[" * 10000 + b"]" * 10000 + b"}"
+    settings = replace(github_settings, github_webhook_max_bytes=100000)
+
+    with TestClient(create_app(settings)) as client:
+        response = client.post(
+            "/webhooks/github",
+            content=body,
+            headers=headers(body, str(uuid4())),
+        )
+
+    assert response.status_code == 400
+    assert response.json() == {"status": "rejected"}
+    assert counts(settings.db_path) == (0, 0, 0)
 
 
 def test_duplicate_delivery_is_case_normalized(

@@ -84,18 +84,20 @@ def make_handler(
     *,
     event: str = "issues",
     payload: dict[str, Any] | None = None,
+    payload_text: str | None = None,
     repository: str = "owner/repo",
 ) -> tuple[GitHubJobHandler, ClaimedJob]:
     database = Database(settings.db_path)
     database.initialize()
     body = payload if payload is not None else issue_payload()
+    payload_json = payload_text if payload_text is not None else json.dumps(body)
     record = DeliveryRecord(
         delivery_id=DELIVERY_ID,
         event=event,
         action="opened",
         repository=repository,
         installation_id="67890",
-        payload=json.dumps(body),
+        payload=payload_json,
     )
     record_delivery(database, record, 3)
     job = ClaimedJob(
@@ -235,6 +237,18 @@ def test_malformed_payload_is_rejected(github_auth_settings: Settings) -> None:
             ("{not-json", DELIVERY_ID),
         )
         connection.commit()
+
+    with pytest.raises(ContextError, match="invalid webhook payload"):
+        asyncio.run(handler.handle(job))
+
+
+def test_deeply_nested_payload_is_rejected(github_auth_settings: Settings) -> None:
+    payload_text = '{"note":' + "[" * 10000 + "]" * 10000 + "}"
+    handler, job = make_handler(
+        github_auth_settings,
+        FakeAPI(),
+        payload_text=payload_text,
+    )
 
     with pytest.raises(ContextError, match="invalid webhook payload"):
         asyncio.run(handler.handle(job))

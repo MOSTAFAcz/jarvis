@@ -62,7 +62,7 @@ def _parse_payload(text: str) -> dict[str, Any]:
 
     try:
         payload = json.loads(text, parse_constant=reject_constant)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise ContextError("invalid webhook payload") from None
     if not isinstance(payload, dict):
         raise ContextError("invalid webhook payload")

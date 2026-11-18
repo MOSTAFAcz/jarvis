@@ -274,18 +274,24 @@ def record_delivery(
                 ),
             )
             if inserted.rowcount == 0:
-                connection.execute(
-                    "INSERT INTO github_audit "
-                    "(delivery_id, event, action, outcome, detail, created_at) "
-                    "VALUES (?, ?, ?, 'duplicate_delivery', ?, ?)",
-                    (
-                        record.delivery_id,
-                        record.event,
-                        record.action,
-                        f"repository={record.repository or 'unknown'}",
-                        stamp,
-                    ),
-                )
+                logged = connection.execute(
+                    "SELECT 1 FROM github_audit WHERE delivery_id = ? "
+                    "AND outcome = 'duplicate_delivery' LIMIT 1",
+                    (record.delivery_id,),
+                ).fetchone()
+                if logged is None:
+                    connection.execute(
+                        "INSERT INTO github_audit "
+                        "(delivery_id, event, action, outcome, detail, created_at) "
+                        "VALUES (?, ?, ?, 'duplicate_delivery', ?, ?)",
+                        (
+                            record.delivery_id,
+                            record.event,
+                            record.action,
+                            f"repository={record.repository or 'unknown'}",
+                            stamp,
+                        ),
+                    )
                 connection.commit()
                 return False
 
