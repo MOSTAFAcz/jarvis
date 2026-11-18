@@ -108,9 +108,26 @@ def test_replace_cannot_bypass_worker_validation() -> None:
         replace(settings, github_worker_enabled=True)
 
 
+def test_retry_max_cannot_be_less_than_retry_base() -> None:
+    with pytest.raises(ValueError, match="github_retry_max_seconds must be >="):
+        load_settings(
+            environ={
+                "JARVIS_GITHUB_RETRY_BASE_SECONDS": "10",
+                "JARVIS_GITHUB_RETRY_MAX_SECONDS": "5",
+            }
+        )
+
+
+def test_replace_cannot_bypass_retry_validation() -> None:
+    settings = load_settings(environ={})
+    with pytest.raises(ValueError, match="github_retry_base_seconds must be positive"):
+        replace(settings, github_retry_base_seconds=0)
+
+
 def test_github_settings_are_loaded_from_environment(tmp_path: Path) -> None:
     key = tmp_path / "app.pem"
     key.write_text("private-key", encoding="utf-8")
+    key.chmod(0o600)
     settings = load_settings(
         environ={
             "JARVIS_GITHUB_ENABLED": "true",
@@ -121,9 +138,12 @@ def test_github_settings_are_loaded_from_environment(tmp_path: Path) -> None:
             "JARVIS_GITHUB_WEBHOOK_SECRET": "webhook-secret",
             "JARVIS_GITHUB_WEBHOOK_MAX_BYTES": "2048",
             "JARVIS_GITHUB_API_BASE_URL": "https://ghe.example.com/",
+            "JARVIS_GITHUB_API_TIMEOUT_SECONDS": "7.5",
             "JARVIS_GITHUB_ALLOWED_API_ORIGINS": "https://api.github.com, https://ghe.example.com/",
             "JARVIS_GITHUB_QUEUE_POLL_SECONDS": "2.5",
             "JARVIS_GITHUB_JOB_LEASE_SECONDS": "120",
+            "JARVIS_GITHUB_RETRY_BASE_SECONDS": "2",
+            "JARVIS_GITHUB_RETRY_MAX_SECONDS": "30",
             "JARVIS_GITHUB_MAX_ATTEMPTS": "3",
         }
     )
@@ -135,12 +155,15 @@ def test_github_settings_are_loaded_from_environment(tmp_path: Path) -> None:
     assert settings.github_webhook_secret == "webhook-secret"
     assert settings.github_webhook_max_bytes == 2048
     assert settings.github_api_base_url == "https://ghe.example.com/"
+    assert settings.github_api_timeout_seconds == 7.5
     assert settings.github_allowed_api_origins == (
         "https://api.github.com",
         "https://ghe.example.com",
     )
     assert settings.github_queue_poll_seconds == 2.5
     assert settings.github_job_lease_seconds == 120
+    assert settings.github_retry_base_seconds == 2
+    assert settings.github_retry_max_seconds == 30
     assert settings.github_max_attempts == 3
 
 
@@ -155,6 +178,43 @@ def test_github_enabled_requires_private_key_file(tmp_path: Path) -> None:
                 "JARVIS_GITHUB_PRIVATE_KEY_PATH": str(tmp_path / "missing.pem"),
             }
         )
+
+
+def test_github_private_key_must_not_be_world_readable(tmp_path: Path) -> None:
+    key = tmp_path / "app.pem"
+    key.write_text("private-key", encoding="utf-8")
+    key.chmod(0o644)
+    with pytest.raises(ValueError, match="group/world accessible"):
+        load_settings(
+            environ={
+                "JARVIS_GITHUB_ENABLED": "true",
+                "JARVIS_GITHUB_APP_ID": "12345",
+                "JARVIS_GITHUB_INSTALLATION_ID": "67890",
+                "JARVIS_GITHUB_WEBHOOK_SECRET": "webhook-secret",
+                "JARVIS_GITHUB_PRIVATE_KEY_PATH": str(key),
+            }
+        )
+
+
+def test_github_app_id_must_be_digits(tmp_path: Path) -> None:
+    key = tmp_path / "app.pem"
+    key.write_text("private-key", encoding="utf-8")
+    key.chmod(0o600)
+    with pytest.raises(ValueError, match="github_app_id must contain only digits"):
+        load_settings(
+            environ={
+                "JARVIS_GITHUB_ENABLED": "true",
+                "JARVIS_GITHUB_APP_ID": "not-a-number",
+                "JARVIS_GITHUB_INSTALLATION_ID": "67890",
+                "JARVIS_GITHUB_WEBHOOK_SECRET": "webhook-secret",
+                "JARVIS_GITHUB_PRIVATE_KEY_PATH": str(key),
+            }
+        )
+
+
+def test_github_api_timeout_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="github_api_timeout_seconds must be positive"):
+        load_settings(environ={"JARVIS_GITHUB_API_TIMEOUT_SECONDS": "0"})
 
 
 def test_github_api_base_origin_must_be_explicitly_trusted() -> None:
@@ -177,3 +237,36 @@ def test_github_origin_must_use_https() -> None:
 def test_webhook_secret_is_redacted_from_repr() -> None:
     settings = Settings(github_webhook_secret="super-secret")
     assert "super-secret" not in repr(settings)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_float_settings_must_be_finite(value: str) -> None:
+    with pytest.raises(ValueError, match="must be finite"):
+        load_settings(environ={"JARVIS_GITHUB_API_TIMEOUT_SECONDS": value})
+
+
+def test_replace_rejects_non_finite_float() -> None:
+    with pytest.raises(ValueError, match="must be finite"):
+        replace(Settings(), github_retry_base_seconds=float("nan"))
+
+
+@pytest.mark.parametrize("suffix", ["?x=1", "#fragment"])
+def test_github_api_base_url_rejects_query_and_fragment(suffix: str) -> None:
+    with pytest.raises(ValueError, match="Invalid GitHub API base URL"):
+        load_settings(environ={"JARVIS_GITHUB_API_BASE_URL": f"https://api.github.com{suffix}"})
+
+
+def test_github_app_id_is_normalized(tmp_path: Path) -> None:
+    key = tmp_path / "app.pem"
+    key.write_bytes(b"not-used-by-config-validation")
+    key.chmod(0o600)
+    settings = load_settings(
+        environ={
+            "JARVIS_GITHUB_ENABLED": "true",
+            "JARVIS_GITHUB_APP_ID": " 12345 ",
+            "JARVIS_GITHUB_INSTALLATION_ID": "67890",
+            "JARVIS_GITHUB_WEBHOOK_SECRET": "webhook-secret",
+            "JARVIS_GITHUB_PRIVATE_KEY_PATH": str(key),
+        }
+    )
+    assert settings.github_app_id == "12345"

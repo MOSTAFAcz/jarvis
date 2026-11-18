@@ -6,9 +6,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from jarvis.core.config import Settings, clear_settings_cache
+from jarvis.github.queue import QueueConfig
+from jarvis.github.worker import queue_config_from_settings
 from jarvis.main import create_app
 
 
@@ -57,3 +61,52 @@ def github_settings(settings: Settings) -> Settings:
 def github_client(github_settings: Settings) -> Iterator[TestClient]:
     with TestClient(create_app(github_settings)) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def worker_settings(settings: Settings) -> Settings:
+    return replace(
+        settings,
+        github_enabled=True,
+        github_worker_enabled=True,
+        github_webhook_secret="test-webhook-secret",
+        github_queue_poll_seconds=0.01,
+        github_job_lease_seconds=60,
+        github_retry_base_seconds=0.01,
+        github_retry_max_seconds=0.05,
+        github_max_attempts=3,
+    )
+
+
+@pytest.fixture
+def queue_config(worker_settings: Settings) -> QueueConfig:
+    return queue_config_from_settings(worker_settings)
+
+
+@pytest.fixture
+def generated_rsa_key(tmp_path: Path):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    path = tmp_path / "app.pem"
+    path.write_bytes(
+        key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    path.chmod(0o600)
+    return key, path
+
+
+@pytest.fixture
+def github_auth_settings(settings: Settings, generated_rsa_key) -> Settings:
+    _, key_path = generated_rsa_key
+    return replace(
+        settings,
+        github_enabled=True,
+        github_app_id="12345",
+        github_installation_id=67890,
+        github_private_key_path=key_path,
+        github_webhook_secret="test-webhook-secret",
+        github_api_timeout_seconds=2.0,
+    )

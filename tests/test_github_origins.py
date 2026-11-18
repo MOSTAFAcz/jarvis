@@ -77,6 +77,22 @@ def test_redirect_handler_blocks_cross_origin_redirect() -> None:
         )
 
 
+def test_redirect_handler_rejects_cross_origin_even_when_trusted() -> None:
+    handler = TrustedOriginRedirectHandler(
+        ("https://api.github.com", "https://ghe.example.com")
+    )
+    request = urllib.request.Request("https://api.github.com/app")
+    with pytest.raises(CrossOriginRedirectError, match="cross-origin redirect"):
+        handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://ghe.example.com/app",
+        )
+
+
 def test_redirect_handler_allows_same_origin_redirect() -> None:
     handler = TrustedOriginRedirectHandler(DEFAULT_GITHUB_API_ORIGINS)
     request = urllib.request.Request("https://api.github.com/app")

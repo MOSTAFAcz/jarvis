@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import os
+import stat
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -12,6 +14,7 @@ from pathlib import Path
 from jarvis.github.origins import (
     DEFAULT_GITHUB_API_ORIGINS,
     extract_origin,
+    normalize_api_base_url,
     normalize_origin,
 )
 
@@ -43,9 +46,12 @@ _ENV_KEYS: dict[str, str] = {
         "github_webhook_secret",
         "github_webhook_max_bytes",
         "github_api_base_url",
+        "github_api_timeout_seconds",
         "github_allowed_api_origins",
         "github_queue_poll_seconds",
         "github_job_lease_seconds",
+        "github_retry_base_seconds",
+        "github_retry_max_seconds",
         "github_max_attempts",
     )
 }
@@ -68,9 +74,12 @@ class Settings:
     github_webhook_secret: str | None = field(default=None, repr=False)
     github_webhook_max_bytes: int = 1048576
     github_api_base_url: str = "https://api.github.com"
+    github_api_timeout_seconds: float = 10.0
     github_allowed_api_origins: tuple[str, ...] = DEFAULT_GITHUB_API_ORIGINS
     github_queue_poll_seconds: float = 5.0
     github_job_lease_seconds: int = 600
+    github_retry_base_seconds: float = 5.0
+    github_retry_max_seconds: float = 300.0
     github_max_attempts: int = 5
 
     def __post_init__(self) -> None:
@@ -79,8 +88,9 @@ class Settings:
             "github_allowed_api_origins",
             tuple(normalize_origin(origin) for origin in self.github_allowed_api_origins),
         )
-        if self.github_worker_enabled and not self.github_enabled:
-            raise ValueError("github_worker_enabled requires github_enabled=True")
+        if self.github_app_id is not None:
+            object.__setattr__(self, "github_app_id", self.github_app_id.strip())
+        _validate_values(self)
 
 
 def _read_toml(path: Path) -> dict[str, object]:
@@ -142,9 +152,12 @@ def _coerce_float(value: object, name: str) -> float:
     if isinstance(value, bool):
         raise ValueError(f"Invalid {name} value: {value!r}")
     try:
-        return float(value)
+        result = float(value)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Invalid {name} value: {value!r}") from exc
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite")
+    return result
 
 
 def _coerce_optional_str(value: object, name: str) -> str | None:
@@ -200,7 +213,14 @@ def _resolve_path(
     return path
 
 
-def _validate(settings: Settings) -> None:
+def _require_finite_positive(value: float, name: str) -> None:
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite")
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
+
+
+def _validate_values(settings: Settings) -> None:
     if not settings.app_name.strip():
         raise ValueError("app_name must not be empty")
     if not settings.host.strip():
@@ -209,31 +229,42 @@ def _validate(settings: Settings) -> None:
         raise ValueError(f"port must be between 1 and 65535, got {settings.port}")
     if settings.log_level not in _VALID_LOG_LEVELS:
         raise ValueError(f"invalid log level: {settings.log_level}")
-    _validate_github(settings)
-
-
-def _validate_github(settings: Settings) -> None:
     if settings.github_worker_enabled and not settings.github_enabled:
         raise ValueError("github_worker_enabled requires github_enabled=True")
     if settings.github_webhook_max_bytes < 1:
         raise ValueError("github_webhook_max_bytes must be positive")
-    if settings.github_queue_poll_seconds <= 0:
-        raise ValueError("github_queue_poll_seconds must be positive")
     if settings.github_job_lease_seconds <= 0:
         raise ValueError("github_job_lease_seconds must be positive")
     if settings.github_max_attempts < 1:
         raise ValueError("github_max_attempts must be at least 1")
+    _require_finite_positive(settings.github_queue_poll_seconds, "github_queue_poll_seconds")
+    _require_finite_positive(settings.github_retry_base_seconds, "github_retry_base_seconds")
+    _require_finite_positive(settings.github_retry_max_seconds, "github_retry_max_seconds")
+    _require_finite_positive(settings.github_api_timeout_seconds, "github_api_timeout_seconds")
+    if settings.github_retry_max_seconds < settings.github_retry_base_seconds:
+        raise ValueError("github_retry_max_seconds must be >= github_retry_base_seconds")
 
+
+def _validate(settings: Settings) -> None:
+    _validate_values(settings)
+    _validate_github(settings)
+
+
+def _validate_github(settings: Settings) -> None:
     allowed = tuple(normalize_origin(origin) for origin in settings.github_allowed_api_origins)
     if not allowed:
         raise ValueError("github_allowed_api_origins must not be empty")
-    if extract_origin(settings.github_api_base_url) not in allowed:
+    base_url = normalize_api_base_url(settings.github_api_base_url)
+    if extract_origin(base_url) not in allowed:
         raise ValueError("github_api_base_url origin is not explicitly trusted")
 
     if not settings.github_enabled:
         return
-    if not settings.github_app_id or not settings.github_app_id.strip():
+    app_id = str(settings.github_app_id or "").strip()
+    if not app_id:
         raise ValueError("github_app_id is required when github_enabled=True")
+    if not app_id.isdigit():
+        raise ValueError("github_app_id must contain only digits")
     if settings.github_installation_id is None or settings.github_installation_id <= 0:
         raise ValueError("github_installation_id is required when github_enabled=True")
     if (
@@ -241,6 +272,12 @@ def _validate_github(settings: Settings) -> None:
         or not settings.github_private_key_path.is_file()
     ):
         raise ValueError("github_private_key_path must point to a readable private key file")
+    try:
+        mode = stat.S_IMODE(settings.github_private_key_path.stat().st_mode)
+    except OSError as exc:
+        raise ValueError(f"cannot stat github_private_key_path: {exc}") from exc
+    if mode & 0o077:
+        raise ValueError("github_private_key_path must not be group/world accessible")
     if not settings.github_webhook_secret:
         raise ValueError("github_webhook_secret is required when github_enabled=True")
 
@@ -267,9 +304,12 @@ def load_settings(
         "github_webhook_secret": None,
         "github_webhook_max_bytes": 1048576,
         "github_api_base_url": "https://api.github.com",
+        "github_api_timeout_seconds": 10.0,
         "github_allowed_api_origins": DEFAULT_GITHUB_API_ORIGINS,
         "github_queue_poll_seconds": 5.0,
         "github_job_lease_seconds": 600,
+        "github_retry_base_seconds": 5.0,
+        "github_retry_max_seconds": 300.0,
         "github_max_attempts": 5,
     }
     if path is not None:
@@ -302,12 +342,21 @@ def load_settings(
             values["github_webhook_max_bytes"], "github_webhook_max_bytes"
         ),
         github_api_base_url=str(values["github_api_base_url"]),
+        github_api_timeout_seconds=_coerce_float(
+            values["github_api_timeout_seconds"], "github_api_timeout_seconds"
+        ),
         github_allowed_api_origins=_coerce_origins(values["github_allowed_api_origins"]),
         github_queue_poll_seconds=_coerce_float(
             values["github_queue_poll_seconds"], "github_queue_poll_seconds"
         ),
         github_job_lease_seconds=_coerce_required_int(
             values["github_job_lease_seconds"], "github_job_lease_seconds"
+        ),
+        github_retry_base_seconds=_coerce_float(
+            values["github_retry_base_seconds"], "github_retry_base_seconds"
+        ),
+        github_retry_max_seconds=_coerce_float(
+            values["github_retry_max_seconds"], "github_retry_max_seconds"
         ),
         github_max_attempts=_coerce_required_int(
             values["github_max_attempts"], "github_max_attempts"

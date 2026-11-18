@@ -37,6 +37,20 @@ def normalize_origin(value: str) -> str:
     return f"https://{parts.netloc.lower()}"
 
 
+def normalize_api_base_url(value: str) -> str:
+    origin = extract_origin(value)
+    parts = urlsplit(value)
+    if parts.query or parts.fragment:
+        raise ValueError(f"Invalid GitHub API base URL: {value!r}")
+    path = parts.path.rstrip("/")
+    if ".." in path.split("/") or any(
+        segment and not segment.replace("-", "").replace("_", "").replace(".", "").isalnum()
+        for segment in path.split("/")
+    ):
+        raise ValueError(f"Invalid GitHub API base URL path: {value!r}")
+    return f"{origin}{path}"
+
+
 def assert_trusted_api_url(url: str, allowed_origins: tuple[str, ...]) -> None:
     origin = extract_origin(url)
     if origin not in allowed_origins:
@@ -59,6 +73,8 @@ class TrustedOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
         absolute_url = urljoin(req.full_url, newurl)
         try:
             assert_trusted_api_url(absolute_url, self.allowed_origins)
+            if extract_origin(absolute_url) != extract_origin(req.full_url):
+                raise ValueError(f"cross-origin redirect rejected: {absolute_url!r}")
         except ValueError as exc:
             raise CrossOriginRedirectError(str(exc)) from exc
         return super().redirect_request(req, fp, code, msg, headers, absolute_url)

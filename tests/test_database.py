@@ -16,16 +16,16 @@ def test_initialize_is_idempotent(settings: Settings) -> None:
     assert settings.db_path.is_file()
 
     with database.connection() as connection:
-        assert current_version(connection) == 2
+        assert current_version(connection) == 3
         rows = {row["key"]: row["value"] for row in connection.execute(
             "SELECT key, value FROM app_meta"
         )}
         assert rows["initialized_by"] == "jarvis-phase-1"
-        assert rows["schema_phase"] == "2"
+        assert rows["schema_phase"] == "3"
 
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 2
+        assert current_version(connection) == 3
         assert connection.execute("SELECT COUNT(*) FROM app_meta").fetchone()[0] == 2
 
 
@@ -101,6 +101,11 @@ def test_github_schema_enforces_lease_state(settings: Settings) -> None:
             )
         }
         assert {"github_events", "github_jobs", "github_audit"} <= tables
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(github_jobs)")
+        }
+        assert {"worker_id", "lease_expires_at"} <= columns
 
         connection.execute(
             "INSERT INTO github_events "
