@@ -340,6 +340,8 @@ def test_shutdown_waits_for_in_flight_claim(
         task = worker.task
         assert task is not None
         task.cancel()
+        await asyncio.sleep(0.01)
+        task.cancel()
         await asyncio.sleep(0.05)
         claim_released.set()
         with contextlib.suppress(asyncio.CancelledError):

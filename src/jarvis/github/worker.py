@@ -113,6 +113,15 @@ class GitHubWorker:
         except TimeoutError:
             return
 
+    async def _drain_future(self, future: asyncio.Future[Any]) -> tuple[Any, bool]:
+        cancelled = False
+        while not future.done():
+            try:
+                await asyncio.shield(future)
+            except asyncio.CancelledError:
+                cancelled = True
+        return future.result(), cancelled
+
     async def _claim(self) -> ClaimedJob | None:
         task = asyncio.create_task(
             asyncio.to_thread(
@@ -179,21 +188,25 @@ class GitHubWorker:
         finally:
             self._running = False
             self._stop_event.set()
+            cancelled = False
             pending_claims = tuple(self._claim_tasks)
             if pending_claims:
-                try:
-                    await asyncio.gather(*pending_claims, return_exceptions=True)
-                except asyncio.CancelledError:
-                    await asyncio.gather(*pending_claims, return_exceptions=True)
-                    raise
-            try:
-                released = await asyncio.to_thread(
+                claim_future = asyncio.gather(*pending_claims, return_exceptions=True)
+                _, claim_cancelled = await self._drain_future(claim_future)
+                cancelled = cancelled or claim_cancelled
+            release_task = asyncio.create_task(
+                asyncio.to_thread(
                     release_worker_jobs,
                     self.database,
                     config=self.config,
                     worker_id=self.worker_id,
                     reason="worker_shutdown",
-                )
+                ),
+                name=f"github-release-{self.worker_id}",
+            )
+            try:
+                released, release_cancelled = await self._drain_future(release_task)
+                cancelled = cancelled or release_cancelled
                 if released:
                     logger.warning(
                         "event=github.worker.jobs_released worker_id=%s count=%d",
@@ -205,6 +218,8 @@ class GitHubWorker:
                     "event=github.worker.release_error worker_id=%s", self.worker_id
                 )
             logger.info("event=github.worker.stopped worker_id=%s", self.worker_id)
+            if cancelled:
+                raise asyncio.CancelledError
 
     async def _process(self, job: ClaimedJob) -> None:
         heartbeat_stop = asyncio.Event()
