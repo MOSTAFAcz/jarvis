@@ -69,6 +69,14 @@ def test_credentials_reject_invalid_app_id(github_auth_settings: Settings) -> No
         AppCredentials.from_settings(settings)
 
 
+def test_credentials_reject_non_ascii_app_id(github_auth_settings: Settings) -> None:
+    import dataclasses
+
+    settings = dataclasses.replace(github_auth_settings, github_app_id="١٢٣")
+    with pytest.raises(GitHubAuthError, match="App ID"):
+        AppCredentials.from_settings(settings)
+
+
 def test_private_key_permissions_enforced(
     github_auth_settings: Settings, generated_rsa_key
 ) -> None:

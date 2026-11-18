@@ -395,3 +395,51 @@ def test_http_date_retry_after_is_parsed(github_auth_settings: Settings) -> None
         client.get_rate_limit()
     assert exc_info.value.retry_after is not None
     assert 25 <= exc_info.value.retry_after <= 31
+
+
+def test_403_rate_limit_reset_is_parsed(github_auth_settings: Settings) -> None:
+    reset_at = int((datetime.now(UTC) + timedelta(seconds=30)).timestamp())
+    opener = FakeOpener(
+        [
+            http_error(
+                403,
+                {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset_at)},
+            )
+        ]
+    )
+    client = GitHubAPIClient(
+        GitHubTransport(github_auth_settings, opener=opener),
+        provider_for(github_auth_settings, ["ghs-test"]),
+    )
+    with pytest.raises(GitHubRateLimitError) as exc_info:
+        client.get_rate_limit()
+    assert exc_info.value.retry_after is not None
+    assert 25 <= exc_info.value.retry_after <= 31
+
+
+def test_403_rate_limit_reset_after_is_parsed(github_auth_settings: Settings) -> None:
+    opener = FakeOpener(
+        [
+            http_error(
+                403,
+                {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset-After": "12"},
+            )
+        ]
+    )
+    client = GitHubAPIClient(
+        GitHubTransport(github_auth_settings, opener=opener),
+        provider_for(github_auth_settings, ["ghs-test"]),
+    )
+    with pytest.raises(GitHubRateLimitError) as exc_info:
+        client.get_rate_limit()
+    assert exc_info.value.retry_after == 12.0
+
+
+def test_deeply_nested_json_response_is_rejected(github_auth_settings: Settings) -> None:
+    opener = FakeOpener([FakeResponse(b"[" * 10000 + b"]" * 10000)])
+    client = GitHubAPIClient(
+        GitHubTransport(github_auth_settings, opener=opener),
+        provider_for(github_auth_settings, ["ghs-test"]),
+    )
+    with pytest.raises(GitHubResponseError, match="invalid JSON"):
+        client.get_rate_limit()

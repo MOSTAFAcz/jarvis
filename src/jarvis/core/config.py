@@ -270,7 +270,7 @@ def _validate_github(settings: Settings) -> None:
     app_id = str(settings.github_app_id or "").strip()
     if not app_id:
         raise ValueError("github_app_id is required when github_enabled=True")
-    if not app_id.isdigit():
+    if not app_id.isascii() or not app_id.isdigit():
         raise ValueError("github_app_id must contain only digits")
     if settings.github_installation_id is None or settings.github_installation_id <= 0:
         raise ValueError("github_installation_id is required when github_enabled=True")

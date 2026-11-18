@@ -43,7 +43,7 @@ class AppCredentials:
         if not settings.github_enabled:
             raise GitHubAuthError("GitHub integration is disabled")
         app_id = str(settings.github_app_id or "").strip()
-        if not app_id.isdigit():
+        if not app_id.isascii() or not app_id.isdigit():
             raise GitHubAuthError("invalid GitHub App ID")
         if settings.github_installation_id is None or settings.github_installation_id <= 0:
             raise GitHubAuthError("invalid GitHub installation ID")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import urllib.error
 import urllib.request
@@ -94,6 +95,32 @@ def _parse_retry_after(value: str | None, now: datetime | None = None) -> float 
     return max(0.0, (moment - reference).total_seconds())
 
 
+def _parse_rate_limit_reset(
+    headers: Mapping[str, str],
+    *,
+    now: datetime,
+) -> float | None:
+    seconds = headers.get("X-RateLimit-Reset-After")
+    if seconds:
+        try:
+            delay = float(seconds)
+        except (TypeError, ValueError):
+            delay = 0.0
+        if math.isfinite(delay) and delay > 0:
+            return delay
+
+    value = headers.get("X-RateLimit-Reset")
+    if not value:
+        return None
+    try:
+        reset_at = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(reset_at) or reset_at <= 0:
+        return None
+    return max(0.0, reset_at - now.timestamp())
+
+
 class GitHubTransport:
     def __init__(self, settings: Settings, *, opener: Any | None = None) -> None:
         self.base_url = normalize_api_base_url(settings.github_api_base_url)
@@ -149,11 +176,16 @@ class GitHubTransport:
             raise GitHubAPIError("GitHub API redirect rejected") from None
         except urllib.error.HTTPError as exc:
             status_code = int(exc.code)
+            now = datetime.now(UTC)
             retry_after_header = exc.headers.get("Retry-After")
-            retry_after = _parse_retry_after(retry_after_header, datetime.now(UTC))
+            retry_after = _parse_retry_after(retry_after_header, now)
             remaining = exc.headers.get("X-RateLimit-Remaining")
+            reset_after = _parse_rate_limit_reset(exc.headers, now=now)
+            if retry_after is None:
+                retry_after = reset_after
             if status_code == 429 or (
-                status_code == 403 and (remaining == "0" or retry_after_header)
+                status_code == 403
+                and (remaining == "0" or retry_after_header or reset_after is not None)
             ):
                 raise GitHubRateLimitError(status_code, retry_after) from None
             raise GitHubHTTPError(status_code) from None
@@ -170,7 +202,7 @@ class GitHubTransport:
 def _parse_json_object(data: bytes) -> dict[str, Any]:
     try:
         payload = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         raise GitHubResponseError("GitHub API returned invalid JSON") from None
     if not isinstance(payload, dict):
         raise GitHubResponseError("GitHub API response must be an object")
