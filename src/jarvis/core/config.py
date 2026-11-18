@@ -9,6 +9,7 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
 
 from jarvis.github.origins import (
@@ -223,8 +224,18 @@ def _require_finite_positive(value: float, name: str) -> None:
 def _validate_values(settings: Settings) -> None:
     if not settings.app_name.strip():
         raise ValueError("app_name must not be empty")
-    if not settings.host.strip():
+    host = settings.host.strip()
+    if not host:
         raise ValueError("host must not be empty")
+    try:
+        bind_address = ip_address(host)
+    except ValueError as exc:
+        raise ValueError("host must be a loopback IP address") from exc
+    mapped = getattr(bind_address, "ipv4_mapped", None)
+    if not bind_address.is_loopback and not (
+        mapped is not None and mapped.is_loopback
+    ):
+        raise ValueError("host must be a loopback IP address")
     if not 1 <= settings.port <= 65535:
         raise ValueError(f"port must be between 1 and 65535, got {settings.port}")
     if settings.log_level not in _VALID_LOG_LEVELS:

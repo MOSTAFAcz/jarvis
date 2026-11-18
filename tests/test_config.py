@@ -17,14 +17,14 @@ def test_toml_values_are_loaded(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
         '[app]\nname = "toml-app"\nlog_level = "debug"\n'
-        '[server]\nhost = "0.0.0.0"\nport = 9000\n'
+        '[server]\nhost = "127.0.0.1"\nport = 9000\n'
         '[database]\npath = "custom.db"\n',
         encoding="utf-8",
     )
     settings = load_settings(config_path=path, environ={})
     assert settings.app_name == "toml-app"
     assert settings.log_level == "DEBUG"
-    assert settings.host == "0.0.0.0"
+    assert settings.host == "127.0.0.1"
     assert settings.port == 9000
     assert settings.db_path == Path("custom.db")
 
@@ -59,6 +59,8 @@ def test_invalid_toml_raises(tmp_path: Path) -> None:
         ({"JARVIS_PORT": "abc"}, "Invalid port"),
         ({"JARVIS_LOG_LEVEL": "LOUD"}, "invalid log level"),
         ({"JARVIS_APP_NAME": "   "}, "app_name must not be empty"),
+        ({"JARVIS_HOST": "0.0.0.0"}, "host must be a loopback IP address"),
+        ({"JARVIS_HOST": "localhost"}, "host must be a loopback IP address"),
     ],
 )
 def test_invalid_settings_rejected(environ: dict[str, str], message: str) -> None:

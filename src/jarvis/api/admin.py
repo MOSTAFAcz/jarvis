@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from jarvis.core.logging import get_logger
 from jarvis.github.repository import (
     github_counts,
     github_schema_ready,
@@ -23,6 +25,8 @@ router = APIRouter(
     include_in_schema=False,
 )
 
+logger = get_logger("jarvis.github.admin")
+
 _EVENT_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 _OUTCOME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 _REPOSITORY_PATTERN = r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"
@@ -32,8 +36,21 @@ _DELIVERY_PATTERN = (
 _JOB_STATUS_PATTERN = r"^(queued|running|done|failed|dead)$"
 
 
+def _database_unavailable(error: BaseException, detail: str) -> HTTPException:
+    logger.error(
+        "event=github.admin.database_error detail=%s type=%s",
+        detail,
+        type(error).__name__,
+    )
+    return HTTPException(status_code=503, detail="github database unavailable")
+
+
 def _require_schema(request: Request) -> None:
-    if not github_schema_ready(request.app.state.database):
+    try:
+        ready = github_schema_ready(request.app.state.database)
+    except (OSError, sqlite3.Error) as exc:
+        raise _database_unavailable(exc, "schema_check") from None
+    if not ready:
         raise HTTPException(status_code=503, detail="github schema unavailable")
 
 
@@ -44,16 +61,30 @@ def admin_status(request: Request) -> dict[str, Any]:
     worker = getattr(request.app.state, "worker", None)
     api = getattr(request.app.state, "github_api", None)
     database_healthy = bool(database.check_health())
-    schema_ready = database_healthy and github_schema_ready(database)
+    try:
+        schema_ready = database_healthy and github_schema_ready(database)
+        counts = github_counts(database) if schema_ready else None
+    except (OSError, sqlite3.Error) as exc:
+        raise _database_unavailable(exc, "status") from None
     payload: dict[str, Any] = {
         "github_enabled": bool(settings.github_enabled),
+        "webhook_enabled": bool(settings.github_webhook_secret),
         "worker_enabled": bool(settings.github_worker_enabled),
         "worker_running": bool(worker is not None and worker.running),
+        "worker_id": getattr(worker, "worker_id", None),
         "api_configured": bool(settings.github_enabled),
         "api_available": api is not None,
         "database_healthy": database_healthy,
         "schema_ready": schema_ready,
-        "counts": github_counts(database) if schema_ready else None,
+        "queue": {
+            "poll_seconds": settings.github_queue_poll_seconds,
+            "lease_seconds": settings.github_job_lease_seconds,
+            "retry_base_seconds": settings.github_retry_base_seconds,
+            "retry_max_seconds": settings.github_retry_max_seconds,
+            "max_attempts": settings.github_max_attempts,
+        },
+        "api_timeout_seconds": settings.github_api_timeout_seconds,
+        "counts": counts,
     }
     if not schema_ready:
         raise HTTPException(status_code=503, detail=payload)
@@ -69,13 +100,16 @@ def admin_events(
     offset: int = Query(default=0, ge=0, le=100_000),
 ) -> dict[str, Any]:
     _require_schema(request)
-    items, total = list_events(
-        request.app.state.database,
-        event=event,
-        repository=repository,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        items, total = list_events(
+            request.app.state.database,
+            event=event,
+            repository=repository,
+            limit=limit,
+            offset=offset,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        raise _database_unavailable(exc, "events") from None
     return {"items": items, "limit": limit, "offset": offset, "total": total}
 
 
@@ -88,13 +122,16 @@ def admin_jobs(
     offset: int = Query(default=0, ge=0, le=100_000),
 ) -> dict[str, Any]:
     _require_schema(request)
-    items, total = list_jobs(
-        request.app.state.database,
-        status=status,
-        delivery_id=delivery_id,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        items, total = list_jobs(
+            request.app.state.database,
+            status=status,
+            delivery_id=delivery_id,
+            limit=limit,
+            offset=offset,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        raise _database_unavailable(exc, "jobs") from None
     return {"items": items, "limit": limit, "offset": offset, "total": total}
 
 
@@ -107,11 +144,14 @@ def admin_audit(
     offset: int = Query(default=0, ge=0, le=100_000),
 ) -> dict[str, Any]:
     _require_schema(request)
-    items, total = list_audit(
-        request.app.state.database,
-        event=event,
-        outcome=outcome,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        items, total = list_audit(
+            request.app.state.database,
+            event=event,
+            outcome=outcome,
+            limit=limit,
+            offset=offset,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        raise _database_unavailable(exc, "audit") from None
     return {"items": items, "limit": limit, "offset": offset, "total": total}

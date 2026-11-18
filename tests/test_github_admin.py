@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from typing import Any
 
@@ -65,6 +66,13 @@ def test_admin_endpoints_require_loopback(settings: Settings) -> None:
             assert response.status_code == 403
 
 
+def test_admin_endpoints_reject_proxy_headers_from_loopback(settings: Settings) -> None:
+    with TestClient(create_app(settings), client=LOCAL) as client:
+        for path in ADMIN_PATHS:
+            response = client.get(path, headers={"X-Forwarded-For": "127.0.0.1"})
+            assert response.status_code == 403
+
+
 def test_admin_status_reports_state_without_secrets(worker_settings: Settings) -> None:
     with TestClient(create_app(worker_settings), client=LOCAL) as client:
         response = client.get("/github/admin/status")
@@ -72,8 +80,12 @@ def test_admin_status_reports_state_without_secrets(worker_settings: Settings) -
     assert response.status_code == 200
     body = response.json()
     assert body["github_enabled"] is True
+    assert body["webhook_enabled"] is True
     assert body["worker_enabled"] is True
     assert body["worker_running"] is True
+    assert body["worker_id"]
+    assert body["queue"]["max_attempts"] == worker_settings.github_max_attempts
+    assert body["api_timeout_seconds"] == worker_settings.github_api_timeout_seconds
     assert body["api_configured"] is True
     assert body["api_available"] is True
     assert body["database_healthy"] is True
@@ -186,3 +198,19 @@ def test_admin_redacts_secrets_in_job_and_audit_details(
         rendered = json.dumps(body)
         assert token not in rendered
         assert "[redacted]" in rendered
+
+
+def test_admin_database_failures_are_safe(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise sqlite3.OperationalError("secret database path in exception")
+
+    monkeypatch.setattr(admin_module, "list_events", fail)
+    with TestClient(create_app(settings), client=LOCAL) as client:
+        response = client.get("/github/admin/events")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "github database unavailable"}
+    assert "secret database path" not in response.text

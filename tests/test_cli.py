@@ -28,14 +28,14 @@ def test_cli_uses_config_file(
 ) -> None:
     config = tmp_path / "config.toml"
     config.write_text(
-        '[app]\nname = "from-config"\n[server]\nhost = "0.0.0.0"\nport = 9000\n',
+        '[app]\nname = "from-config"\n[server]\nhost = "127.0.0.1"\nport = 9000\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(sys, "argv", ["jarvis", "--config", str(config)])
 
     main()
 
-    assert captured_run["host"] == "0.0.0.0"
+    assert captured_run["host"] == "127.0.0.1"
     assert captured_run["port"] == 9000
     assert captured_run["app"].title == "from-config"
 
@@ -46,7 +46,7 @@ def test_cli_overrides_config_values(
     captured_run: dict[str, Any],
 ) -> None:
     config = tmp_path / "config.toml"
-    config.write_text('[server]\nhost = "0.0.0.0"\nport = 9000\n', encoding="utf-8")
+    config.write_text('[server]\nhost = "127.0.0.3"\nport = 9000\n', encoding="utf-8")
     monkeypatch.setattr(
         sys,
         "argv",
@@ -57,6 +57,17 @@ def test_cli_overrides_config_values(
 
     assert captured_run["host"] == "127.0.0.2"
     assert captured_run["port"] == 9100
+
+
+def test_cli_rejects_non_loopback_host_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    captured_run: dict[str, Any],
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["jarvis", "--host", "0.0.0.0"])
+    with pytest.raises(ValueError, match="host must be a loopback IP address"):
+        main()
+    assert captured_run == {}
 
 
 def test_cli_without_config_uses_defaults(
