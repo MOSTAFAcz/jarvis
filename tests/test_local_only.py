@@ -27,6 +27,8 @@ def make_request(host: str, forwarded_for: str | None = None) -> Request:
 def test_loopback_request_allowed() -> None:
     require_local_admin(make_request("127.0.0.1"))
     require_local_admin(make_request("::1"))
+    require_local_admin(make_request("::ffff:127.0.0.1"))
+    require_local_admin(make_request("0:0:0:0:0:0:0:1"))
 
 
 def test_remote_request_rejected() -> None:

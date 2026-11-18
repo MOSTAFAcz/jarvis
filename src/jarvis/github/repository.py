@@ -2,10 +2,24 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from jarvis.database.database import Database
+
+_SAFE_TEXT = re.compile(r"^[A-Za-z0-9_.:@/ +,'()\[\]=?&%-]*$")
+_JOB_STATUSES = ("queued", "running", "done", "failed", "dead")
+_REDACTIONS = (
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{16,}", re.IGNORECASE),
+    re.compile(r"github_pat_[A-Za-z0-9_]{16,}", re.IGNORECASE),
+    re.compile(r"-----BEGIN[^-]*PRIVATE KEY-----.*?-----END[^-]*PRIVATE KEY-----", re.DOTALL),
+    re.compile(r"(?i)(authorization\s*[:=]\s*)(bearer\s+)?\S+"),
+    re.compile(r"(?i)(token\s*[:=]\s*)\S+"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +55,199 @@ def load_delivery(database: Database, delivery_id: str) -> DeliveryRecord | None
         ),
         payload=str(row["payload"]),
     )
+
+
+def _safe_text(value: object, limit: int) -> str | None:
+    if value is None:
+        return None
+    text = " ".join(str(value).split())
+    for pattern in _REDACTIONS:
+        text = pattern.sub("[redacted]", text)
+    if not text or len(text) > limit or not _SAFE_TEXT.fullmatch(text):
+        return None
+    return text
+
+
+def _row_value(row: Mapping[str, Any], key: str) -> Any:
+    return row[key]
+
+
+def _page(limit: int, offset: int) -> tuple[int, int]:
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    if not 0 <= offset <= 100_000:
+        raise ValueError("offset must be between 0 and 100000")
+    return limit, offset
+
+
+def list_events(
+    database: Database,
+    *,
+    event: str | None = None,
+    repository: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    limit, offset = _page(limit, offset)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if event is not None:
+        clauses.append("event = ?")
+        params.append(event)
+    if repository is not None:
+        clauses.append("repository = ?")
+        params.append(repository)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    with database.connection() as connection:
+        total = int(
+            connection.execute(
+                f"SELECT COUNT(*) AS count FROM github_events{where}", params
+            ).fetchone()["count"]
+        )
+        rows = connection.execute(
+            "SELECT delivery_id, event, action, repository, installation_id, "
+            f"received_at FROM github_events{where} "
+            "ORDER BY received_at DESC, delivery_id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        ).fetchall()
+    items = [
+        {
+            "delivery_id": _safe_text(_row_value(row, "delivery_id"), 128),
+            "event": _safe_text(_row_value(row, "event"), 64),
+            "action": _safe_text(_row_value(row, "action"), 64),
+            "repository": _safe_text(_row_value(row, "repository"), 200),
+            "installation_id": _safe_text(_row_value(row, "installation_id"), 64),
+            "received_at": _safe_text(_row_value(row, "received_at"), 64),
+        }
+        for row in rows
+    ]
+    return items, total
+
+
+def list_jobs(
+    database: Database,
+    *,
+    status: str | None = None,
+    delivery_id: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    limit, offset = _page(limit, offset)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(status)
+    if delivery_id is not None:
+        clauses.append("delivery_id = ?")
+        params.append(delivery_id)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    with database.connection() as connection:
+        total = int(
+            connection.execute(
+                f"SELECT COUNT(*) AS count FROM github_jobs{where}", params
+            ).fetchone()["count"]
+        )
+        rows = connection.execute(
+            "SELECT id, delivery_id, kind, status, run_after, attempts, max_attempts, "
+            f"last_error, created_at, updated_at FROM github_jobs{where} "
+            "ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        ).fetchall()
+    items = [
+        {
+            "id": int(_row_value(row, "id")),
+            "delivery_id": _safe_text(_row_value(row, "delivery_id"), 128),
+            "kind": _safe_text(_row_value(row, "kind"), 64),
+            "status": _safe_text(_row_value(row, "status"), 16),
+            "run_after": _safe_text(_row_value(row, "run_after"), 64),
+            "attempts": int(_row_value(row, "attempts")),
+            "max_attempts": int(_row_value(row, "max_attempts")),
+            "last_error": _safe_text(_row_value(row, "last_error"), 500),
+            "created_at": _safe_text(_row_value(row, "created_at"), 64),
+            "updated_at": _safe_text(_row_value(row, "updated_at"), 64),
+        }
+        for row in rows
+    ]
+    return items, total
+
+
+def list_audit(
+    database: Database,
+    *,
+    event: str | None = None,
+    outcome: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    limit, offset = _page(limit, offset)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if event is not None:
+        clauses.append("event = ?")
+        params.append(event)
+    if outcome is not None:
+        clauses.append("outcome = ?")
+        params.append(outcome)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    with database.connection() as connection:
+        total = int(
+            connection.execute(
+                f"SELECT COUNT(*) AS count FROM github_audit{where}", params
+            ).fetchone()["count"]
+        )
+        rows = connection.execute(
+            "SELECT id, delivery_id, event, action, outcome, detail, created_at "
+            f"FROM github_audit{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        ).fetchall()
+    items = [
+        {
+            "id": int(_row_value(row, "id")),
+            "delivery_id": _safe_text(_row_value(row, "delivery_id"), 128),
+            "event": _safe_text(_row_value(row, "event"), 64),
+            "action": _safe_text(_row_value(row, "action"), 64),
+            "outcome": _safe_text(_row_value(row, "outcome"), 64),
+            "detail": _safe_text(_row_value(row, "detail"), 500),
+            "created_at": _safe_text(_row_value(row, "created_at"), 64),
+        }
+        for row in rows
+    ]
+    return items, total
+
+
+def github_schema_ready(database: Database) -> bool:
+    required = {"github_events", "github_jobs", "github_audit"}
+    with database.connection() as connection:
+        rows = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    return required.issubset({str(row["name"]) for row in rows})
+
+
+def github_counts(database: Database) -> dict[str, Any]:
+    with database.connection() as connection:
+        jobs = {
+            str(row["status"]): int(row["count"])
+            for row in connection.execute(
+                "SELECT status, COUNT(*) AS count FROM github_jobs GROUP BY status"
+            )
+        }
+        events = int(
+            connection.execute("SELECT COUNT(*) AS count FROM github_events").fetchone()[
+                "count"
+            ]
+        )
+        audit = int(
+            connection.execute("SELECT COUNT(*) AS count FROM github_audit").fetchone()[
+                "count"
+            ]
+        )
+    return {
+        "events": events,
+        "jobs": {status: jobs.get(status, 0) for status in _JOB_STATUSES},
+        "audit": audit,
+    }
 
 
 def record_delivery(
