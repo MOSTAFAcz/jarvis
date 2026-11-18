@@ -124,6 +124,11 @@ def test_replace_cannot_bypass_retry_validation() -> None:
         replace(settings, github_retry_base_seconds=0)
 
 
+def test_worker_lease_must_cover_api_timeouts(worker_settings: Settings) -> None:
+    with pytest.raises(ValueError, match="github_job_lease_seconds must be at least"):
+        replace(worker_settings, github_job_lease_seconds=10)
+
+
 def test_github_settings_are_loaded_from_environment(tmp_path: Path) -> None:
     key = tmp_path / "app.pem"
     key.write_text("private-key", encoding="utf-8")

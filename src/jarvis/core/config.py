@@ -235,6 +235,13 @@ def _validate_values(settings: Settings) -> None:
         raise ValueError("github_webhook_max_bytes must be positive")
     if settings.github_job_lease_seconds <= 0:
         raise ValueError("github_job_lease_seconds must be positive")
+    if settings.github_enabled and settings.github_worker_enabled:
+        minimum_lease = math.ceil(settings.github_api_timeout_seconds * 4 + 5)
+        if settings.github_job_lease_seconds < minimum_lease:
+            raise ValueError(
+                "github_job_lease_seconds must be at least "
+                f"{minimum_lease} for the configured API timeout"
+            )
     if settings.github_max_attempts < 1:
         raise ValueError("github_max_attempts must be at least 1")
     _require_finite_positive(settings.github_queue_poll_seconds, "github_queue_poll_seconds")

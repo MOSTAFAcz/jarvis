@@ -20,6 +20,7 @@ from jarvis.github.queue import (
     fail_job,
     recover_expired_leases,
     release_worker_jobs,
+    renew_lease,
     retry_delay,
     timestamp,
 )
@@ -229,10 +230,11 @@ def test_release_worker_jobs_requeues_without_losing_job(
     assert released == [job_id]
     row = job_row(database, job_id)
     assert row["status"] == "queued"
-    assert row["attempts"] == 1
+    assert row["attempts"] == 0
+    assert row["run_after"] == NOW
     assert row["worker_id"] is None
     assert row["locked_at"] is None
-    details = audit_details(database, "retry_scheduled")
+    details = audit_details(database, "job_released")
     assert len(details) == 1
     assert "reason=worker_shutdown" in details[0]
 
@@ -272,6 +274,73 @@ def test_recover_expired_leases_handles_missing_lease(
 
     assert recovered == [job_id]
     assert job_row(database, job_id)["status"] == "queued"
+
+
+def test_renew_lease_extends_lease_for_current_owner(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+    renewed_at = "2026-11-18T00:01:00.000+00:00"
+
+    assert renew_lease(
+        database,
+        job=claimed,
+        lease_seconds=queue_config.lease_seconds,
+        now=renewed_at,
+    )
+    assert job_row(database, job_id)["lease_expires_at"] == timestamp(
+        datetime.fromisoformat(renewed_at)
+        + timedelta(seconds=queue_config.lease_seconds)
+    )
+
+
+def test_renew_lease_rejects_stale_owner(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+    with database.connection() as connection:
+        connection.execute(
+            "UPDATE github_jobs SET status = 'queued', worker_id = NULL, "
+            "locked_at = NULL, lease_expires_at = NULL WHERE id = ?",
+            (job_id,),
+        )
+        connection.commit()
+
+    assert not renew_lease(
+        database,
+        job=claimed,
+        lease_seconds=queue_config.lease_seconds,
+        now="2026-11-18T00:01:00.000+00:00",
+    )
+    assert job_row(database, job_id)["lease_expires_at"] is None
+
+
+def test_fail_job_permanent_dead_letters_immediately(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database, max_attempts=10)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+
+    outcome = fail_job(
+        database,
+        config=queue_config,
+        job=claimed,
+        error="permanent context error",
+        now=NOW,
+        permanent=True,
+    )
+
+    assert outcome == "dead_letter"
+    assert job_row(database, job_id)["status"] == "dead"
+    assert audit_count(database, "retry_scheduled") == 0
 
 
 def test_queue_config_rejects_invalid_values() -> None:

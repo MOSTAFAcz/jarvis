@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -163,6 +164,117 @@ def test_handler_failure_retries_then_dead_letters(
         )
 
 
+def test_permanent_handler_failure_dead_letters_without_retry(
+    settings: Settings, worker_settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    calls: list[int] = []
+
+    class PermanentError(RuntimeError):
+        retryable = False
+
+    def handler(job) -> None:
+        calls.append(job.attempts)
+        raise PermanentError("invalid context")
+
+    async def scenario() -> None:
+        worker = GitHubWorker(
+            database,
+            worker_settings,
+            config=queue_config,
+            handler=handler,
+            worker_id="worker-a",
+            shutdown_timeout=0.1,
+        )
+        await worker.start()
+        await wait_for_status(database, job_id, "dead")
+        await worker.stop()
+
+    asyncio.run(scenario())
+    assert calls == [1]
+    assert job_attempts(database, job_id) == 1
+    with database.connection() as connection:
+        outcomes = [
+            row[0]
+            for row in connection.execute(
+                "SELECT outcome FROM github_audit WHERE outcome IN "
+                "('retry_scheduled', 'dead_letter') ORDER BY id"
+            ).fetchall()
+        ]
+    assert outcomes == ["dead_letter"]
+
+
+def test_heartbeat_renews_lease_during_long_running_job(
+    settings: Settings, worker_settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    insert_job(database)
+    config = replace(queue_config, lease_seconds=3)
+    claimed = claim_job(database, config=config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+
+    async def scenario() -> None:
+        worker = GitHubWorker(
+            database,
+            worker_settings,
+            config=config,
+            worker_id="worker-a",
+            shutdown_timeout=0.1,
+        )
+        heartbeat = asyncio.create_task(worker._heartbeat(claimed))
+        await asyncio.sleep(1.1)
+        assert not heartbeat.done()
+        heartbeat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat
+
+    asyncio.run(scenario())
+    with database.connection() as connection:
+        row = connection.execute(
+            "SELECT lease_expires_at FROM github_jobs WHERE id = ?", (claimed.id,)
+        ).fetchone()
+    assert row is not None
+    assert row["lease_expires_at"] > claimed.lease_expires_at
+
+
+def test_concurrent_workers_do_not_process_the_same_job_twice(
+    settings: Settings, worker_settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    first_job = insert_job(database, delivery_id="delivery-1")
+    second_job = insert_job(database, delivery_id="delivery-2")
+    processed: list[int] = []
+    lock = asyncio.Lock()
+
+    async def handler(job) -> None:
+        await asyncio.sleep(0.02)
+        async with lock:
+            processed.append(job.id)
+
+    async def scenario() -> None:
+        workers = [
+            GitHubWorker(
+                database,
+                worker_settings,
+                config=queue_config,
+                handler=handler,
+                worker_id=f"worker-{index}",
+                shutdown_timeout=0.1,
+            )
+            for index in range(2)
+        ]
+        for worker in workers:
+            await worker.start()
+        await wait_for_status(database, first_job, "done", timeout=2.0)
+        await wait_for_status(database, second_job, "done", timeout=2.0)
+        for worker in workers:
+            await worker.stop()
+
+    asyncio.run(scenario())
+    assert sorted(processed) == [first_job, second_job]
+
+
 def test_graceful_shutdown_releases_running_job(
     settings: Settings, worker_settings: Settings, queue_config: QueueConfig
 ) -> None:
@@ -187,11 +299,12 @@ def test_graceful_shutdown_releases_running_job(
         await asyncio.wait_for(processing.wait(), timeout=1.0)
         assert job_status(database, job_id) == "running"
         await worker.stop()
+        await worker.stop()
         assert worker.running is False
 
     asyncio.run(scenario())
     assert job_status(database, job_id) == "queued"
-    assert job_attempts(database, job_id) == 1
+    assert job_attempts(database, job_id) == 0
     with database.connection() as connection:
         row = connection.execute(
             "SELECT worker_id, locked_at, lease_expires_at FROM github_jobs WHERE id = ?",
@@ -200,6 +313,12 @@ def test_graceful_shutdown_releases_running_job(
         assert row["worker_id"] is None
         assert row["locked_at"] is None
         assert row["lease_expires_at"] is None
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM github_audit WHERE outcome = 'job_released'"
+            ).fetchone()[0]
+            == 1
+        )
 
 
 def test_worker_cancellation_releases_running_job(
@@ -232,7 +351,7 @@ def test_worker_cancellation_releases_running_job(
 
     asyncio.run(scenario())
     assert job_status(database, job_id) == "queued"
-    assert job_attempts(database, job_id) == 1
+    assert job_attempts(database, job_id) == 0
 
 
 def test_crashed_worker_job_is_recovered_by_next_worker(

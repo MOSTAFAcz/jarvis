@@ -33,7 +33,7 @@ logger = get_logger("jarvis.github.handler")
 
 
 class ContextError(RuntimeError):
-    pass
+    retryable = False
 
 
 class InstallationMismatchError(ContextError):

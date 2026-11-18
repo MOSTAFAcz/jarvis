@@ -137,6 +137,7 @@ def _finish_attempt_locked(
     reason: str,
     stamp: str,
     retry_after: float | None = None,
+    permanent: bool = False,
 ) -> str | None:
     worker_clause = ""
     worker_params: tuple[str, ...] = ()
@@ -154,7 +155,7 @@ def _finish_attempt_locked(
 
     attempts = int(row["attempts"])
     max_attempts = int(row["max_attempts"])
-    if attempts >= max_attempts:
+    if permanent or attempts >= max_attempts:
         status = "dead"
         run_after = stamp
         outcome = "dead_letter"
@@ -229,6 +230,40 @@ def recover_expired_leases(
             recovered = _recover_expired_locked(connection, config=config, stamp=stamp)
             connection.commit()
             return recovered
+        except Exception:
+            connection.rollback()
+            raise
+
+
+def renew_lease(
+    database: Database,
+    *,
+    job: ClaimedJob,
+    lease_seconds: int,
+    now: datetime | str | None = None,
+) -> bool:
+    stamp = timestamp(now)
+    lease_expires_at = timestamp(
+        datetime.fromisoformat(stamp) + timedelta(seconds=lease_seconds)
+    )
+    with database.connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            updated = connection.execute(
+                "UPDATE github_jobs SET lease_expires_at = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'running' AND worker_id = ? "
+                "AND attempts = ? AND locked_at = ?",
+                (
+                    lease_expires_at,
+                    stamp,
+                    job.id,
+                    job.worker_id,
+                    job.attempts,
+                    job.locked_at,
+                ),
+            )
+            connection.commit()
+            return updated.rowcount == 1
         except Exception:
             connection.rollback()
             raise
@@ -340,6 +375,7 @@ def fail_job(
     error: BaseException | str,
     now: datetime | str | None = None,
     retry_after: float | None = None,
+    permanent: bool = False,
 ) -> str:
     stamp = timestamp(now)
     with database.connection() as connection:
@@ -350,11 +386,12 @@ def fail_job(
                 config=config,
                 job_id=job.id,
                 worker_id=job.worker_id,
-                error_detail=_error_text(error),
-                reason="handler_error",
-                stamp=stamp,
-                retry_after=retry_after,
-            )
+                    error_detail=_error_text(error),
+                    reason="handler_error",
+                    stamp=stamp,
+                    retry_after=retry_after,
+                    permanent=permanent,
+                )
             if outcome is None:
                 raise JobStateError(f"job {job.id} is no longer owned by {job.worker_id}")
             connection.commit()
@@ -377,23 +414,31 @@ def release_worker_jobs(
         connection.execute("BEGIN IMMEDIATE")
         try:
             rows = connection.execute(
-                "SELECT id FROM github_jobs "
+                "SELECT id, attempts FROM github_jobs "
                 "WHERE status = 'running' AND worker_id = ? ORDER BY id",
                 (worker_id,),
             ).fetchall()
             released: list[int] = []
             for row in rows:
-                outcome = _finish_attempt_locked(
-                    connection,
-                    config=config,
-                    job_id=int(row["id"]),
-                    worker_id=worker_id,
-                    error_detail=f"released:{reason}",
-                    reason=reason,
-                    stamp=stamp,
+                job_id = int(row["id"])
+                attempts = max(0, int(row["attempts"]) - 1)
+                updated = connection.execute(
+                    "UPDATE github_jobs SET status = 'queued', attempts = ?, run_after = ?, "
+                    "locked_at = NULL, worker_id = NULL, lease_expires_at = NULL, "
+                    "last_error = NULL, updated_at = ? "
+                    "WHERE id = ? AND status = 'running' AND worker_id = ?",
+                    (attempts, stamp, stamp, job_id, worker_id),
                 )
-                if outcome is not None:
-                    released.append(int(row["id"]))
+                if updated.rowcount != 1:
+                    continue
+                _audit_job_locked(
+                    connection,
+                    job_id,
+                    "job_released",
+                    f"worker_id={worker_id} reason={reason}",
+                    stamp,
+                )
+                released.append(job_id)
             connection.commit()
             return released
         except Exception:

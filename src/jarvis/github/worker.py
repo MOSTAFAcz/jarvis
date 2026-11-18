@@ -20,8 +20,8 @@ from .queue import (
     claim_job,
     complete_job,
     fail_job,
-    recover_expired_leases,
     release_worker_jobs,
+    renew_lease,
 )
 
 logger = get_logger("jarvis.github.worker")
@@ -112,6 +112,26 @@ class GitHubWorker:
         except TimeoutError:
             return
 
+    async def _heartbeat(self, job: ClaimedJob) -> None:
+        interval = max(0.1, self.config.lease_seconds / 3)
+        while not self._stop_event.is_set():
+            await asyncio.sleep(interval)
+            if self._stop_event.is_set():
+                return
+            renewed = await asyncio.to_thread(
+                renew_lease,
+                self.database,
+                job=job,
+                lease_seconds=self.config.lease_seconds,
+            )
+            if not renewed:
+                logger.warning(
+                    "event=github.worker.lease_lost worker_id=%s job_id=%d",
+                    self.worker_id,
+                    job.id,
+                )
+                return
+
     async def _run(self) -> None:
         self._running = True
         self._started.set()
@@ -119,16 +139,8 @@ class GitHubWorker:
         try:
             while not self._stop_event.is_set():
                 try:
-                    recovered = recover_expired_leases(
-                        self.database, config=self.config
-                    )
-                    if recovered:
-                        logger.warning(
-                            "event=github.worker.leases_recovered worker_id=%s count=%d",
-                            self.worker_id,
-                            len(recovered),
-                        )
-                    job = claim_job(
+                    job = await asyncio.to_thread(
+                        claim_job,
                         self.database,
                         config=self.config,
                         worker_id=self.worker_id,
@@ -148,7 +160,8 @@ class GitHubWorker:
             self._running = False
             self._stop_event.set()
             try:
-                released = release_worker_jobs(
+                released = await asyncio.to_thread(
+                    release_worker_jobs,
                     self.database,
                     config=self.config,
                     worker_id=self.worker_id,
@@ -167,6 +180,9 @@ class GitHubWorker:
             logger.info("event=github.worker.stopped worker_id=%s", self.worker_id)
 
     async def _process(self, job: ClaimedJob) -> None:
+        heartbeat = asyncio.create_task(
+            self._heartbeat(job), name=f"github-heartbeat-{job.id}"
+        )
         try:
             result: Any = self.handler(job)
             if inspect.isawaitable(result):
@@ -175,12 +191,14 @@ class GitHubWorker:
             raise
         except Exception as exc:
             try:
-                outcome = fail_job(
+                outcome = await asyncio.to_thread(
+                    fail_job,
                     self.database,
                     config=self.config,
                     job=job,
                     error=exc,
                     retry_after=getattr(exc, "retry_after", None),
+                    permanent=not getattr(exc, "retryable", True),
                 )
                 logger.warning(
                     "event=github.worker.job_failed worker_id=%s job_id=%d "
@@ -198,9 +216,13 @@ class GitHubWorker:
                     job.id,
                 )
             return
+        finally:
+            heartbeat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat
 
         try:
-            complete_job(self.database, job=job)
+            await asyncio.to_thread(complete_job, self.database, job=job)
             logger.info(
                 "event=github.worker.job_completed worker_id=%s job_id=%d delivery_id=%s",
                 self.worker_id,
