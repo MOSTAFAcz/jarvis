@@ -63,6 +63,7 @@ class GitHubWorker:
         self._task: asyncio.Task[None] | None = None
         self._started = asyncio.Event()
         self._stop_event = asyncio.Event()
+        self._claim_tasks: set[asyncio.Task[ClaimedJob | None]] = set()
         self._running = False
 
     @property
@@ -112,18 +113,42 @@ class GitHubWorker:
         except TimeoutError:
             return
 
-    async def _heartbeat(self, job: ClaimedJob) -> None:
-        interval = max(0.1, self.config.lease_seconds / 3)
-        while not self._stop_event.is_set():
-            await asyncio.sleep(interval)
-            if self._stop_event.is_set():
-                return
-            renewed = await asyncio.to_thread(
-                renew_lease,
+    async def _claim(self) -> ClaimedJob | None:
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                claim_job,
                 self.database,
-                job=job,
-                lease_seconds=self.config.lease_seconds,
-            )
+                config=self.config,
+                worker_id=self.worker_id,
+            ),
+            name=f"github-claim-{self.worker_id}",
+        )
+        self._claim_tasks.add(task)
+        task.add_done_callback(self._claim_tasks.discard)
+        return await asyncio.shield(task)
+
+    async def _heartbeat(self, job: ClaimedJob, stop_event: asyncio.Event) -> None:
+        interval = max(0.1, self.config.lease_seconds / 3)
+        while not stop_event.is_set():
+            await asyncio.sleep(interval)
+            if stop_event.is_set():
+                return
+            try:
+                renewed = await asyncio.to_thread(
+                    renew_lease,
+                    self.database,
+                    job=job,
+                    lease_seconds=self.config.lease_seconds,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "event=github.worker.heartbeat_error worker_id=%s job_id=%d "
+                    "error=%s",
+                    self.worker_id,
+                    job.id,
+                    type(exc).__name__,
+                )
+                continue
             if not renewed:
                 logger.warning(
                     "event=github.worker.lease_lost worker_id=%s job_id=%d",
@@ -139,12 +164,7 @@ class GitHubWorker:
         try:
             while not self._stop_event.is_set():
                 try:
-                    job = await asyncio.to_thread(
-                        claim_job,
-                        self.database,
-                        config=self.config,
-                        worker_id=self.worker_id,
-                    )
+                    job = await self._claim()
                     if job is None:
                         await self._sleep()
                         continue
@@ -159,6 +179,13 @@ class GitHubWorker:
         finally:
             self._running = False
             self._stop_event.set()
+            pending_claims = tuple(self._claim_tasks)
+            if pending_claims:
+                try:
+                    await asyncio.gather(*pending_claims, return_exceptions=True)
+                except asyncio.CancelledError:
+                    await asyncio.gather(*pending_claims, return_exceptions=True)
+                    raise
             try:
                 released = await asyncio.to_thread(
                     release_worker_jobs,
@@ -180,8 +207,9 @@ class GitHubWorker:
             logger.info("event=github.worker.stopped worker_id=%s", self.worker_id)
 
     async def _process(self, job: ClaimedJob) -> None:
+        heartbeat_stop = asyncio.Event()
         heartbeat = asyncio.create_task(
-            self._heartbeat(job), name=f"github-heartbeat-{job.id}"
+            self._heartbeat(job, heartbeat_stop), name=f"github-heartbeat-{job.id}"
         )
         try:
             result: Any = self.handler(job)
@@ -217,6 +245,7 @@ class GitHubWorker:
                 )
             return
         finally:
+            heartbeat_stop.set()
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat

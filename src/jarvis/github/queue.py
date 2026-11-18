@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from jarvis.core.redaction import redact_text
 from jarvis.database.database import Database
 
 MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60
@@ -80,7 +81,7 @@ def _error_text(error: BaseException | str) -> str:
         text = f"{name}: {detail}" if detail else name
     else:
         text = " ".join(str(error).split())
-    return text[:500] or "unknown_error"
+    return redact_text(text)[:500] or "unknown_error"
 
 
 def _audit_locked(
@@ -136,6 +137,7 @@ def _finish_attempt_locked(
     error_detail: str,
     reason: str,
     stamp: str,
+    locked_at: str | None = None,
     retry_after: float | None = None,
     permanent: bool = False,
 ) -> str | None:
@@ -146,7 +148,7 @@ def _finish_attempt_locked(
         worker_params = (worker_id,)
 
     row = connection.execute(
-        "SELECT attempts, max_attempts FROM github_jobs "
+        "SELECT attempts, max_attempts, locked_at FROM github_jobs "
         f"WHERE id = ? AND status = 'running'{worker_clause}",
         (job_id, *worker_params),
     ).fetchone()
@@ -155,6 +157,13 @@ def _finish_attempt_locked(
 
     attempts = int(row["attempts"])
     max_attempts = int(row["max_attempts"])
+    owner_clause = ""
+    owner_params: tuple[object, ...] = ()
+    if worker_id is not None:
+        if locked_at is None or str(row["locked_at"]) != locked_at:
+            return None
+        owner_clause = " AND worker_id = ? AND attempts = ? AND locked_at = ?"
+        owner_params = (worker_id, attempts, locked_at)
     if permanent or attempts >= max_attempts:
         status = "dead"
         run_after = stamp
@@ -179,8 +188,8 @@ def _finish_attempt_locked(
     updated = connection.execute(
         "UPDATE github_jobs SET status = ?, run_after = ?, locked_at = NULL, "
         "worker_id = NULL, lease_expires_at = NULL, last_error = ?, updated_at = ? "
-        f"WHERE id = ? AND status = 'running'{worker_clause}",
-        (status, run_after, error_detail, stamp, job_id, *worker_params),
+        f"WHERE id = ? AND status = 'running'{owner_clause}",
+        (status, run_after, error_detail, stamp, job_id, *owner_params),
     )
     if updated.rowcount != 1:
         return None
@@ -349,8 +358,9 @@ def complete_job(
             updated = connection.execute(
                 "UPDATE github_jobs SET status = 'done', locked_at = NULL, "
                 "worker_id = NULL, lease_expires_at = NULL, updated_at = ? "
-                "WHERE id = ? AND status = 'running' AND worker_id = ?",
-                (stamp, job.id, job.worker_id),
+                "WHERE id = ? AND status = 'running' AND worker_id = ? "
+                "AND attempts = ? AND locked_at = ?",
+                (stamp, job.id, job.worker_id, job.attempts, job.locked_at),
             )
             if updated.rowcount != 1:
                 raise JobStateError(f"job {job.id} is no longer owned by {job.worker_id}")
@@ -386,12 +396,13 @@ def fail_job(
                 config=config,
                 job_id=job.id,
                 worker_id=job.worker_id,
-                    error_detail=_error_text(error),
-                    reason="handler_error",
-                    stamp=stamp,
-                    retry_after=retry_after,
-                    permanent=permanent,
-                )
+                error_detail=_error_text(error),
+                reason="handler_error",
+                stamp=stamp,
+                locked_at=job.locked_at,
+                retry_after=retry_after,
+                permanent=permanent,
+            )
             if outcome is None:
                 raise JobStateError(f"job {job.id} is no longer owned by {job.worker_id}")
             connection.commit()
@@ -414,20 +425,31 @@ def release_worker_jobs(
         connection.execute("BEGIN IMMEDIATE")
         try:
             rows = connection.execute(
-                "SELECT id, attempts FROM github_jobs "
+                "SELECT id, attempts, locked_at FROM github_jobs "
                 "WHERE status = 'running' AND worker_id = ? ORDER BY id",
                 (worker_id,),
             ).fetchall()
             released: list[int] = []
             for row in rows:
                 job_id = int(row["id"])
-                attempts = max(0, int(row["attempts"]) - 1)
+                claimed_attempts = int(row["attempts"])
+                locked_at = str(row["locked_at"])
+                attempts = max(0, claimed_attempts - 1)
                 updated = connection.execute(
                     "UPDATE github_jobs SET status = 'queued', attempts = ?, run_after = ?, "
                     "locked_at = NULL, worker_id = NULL, lease_expires_at = NULL, "
                     "last_error = NULL, updated_at = ? "
-                    "WHERE id = ? AND status = 'running' AND worker_id = ?",
-                    (attempts, stamp, stamp, job_id, worker_id),
+                    "WHERE id = ? AND status = 'running' AND worker_id = ? "
+                    "AND attempts = ? AND locked_at = ?",
+                    (
+                        attempts,
+                        stamp,
+                        stamp,
+                        job_id,
+                        worker_id,
+                        claimed_attempts,
+                        locked_at,
+                    ),
                 )
                 if updated.rowcount != 1:
                     continue

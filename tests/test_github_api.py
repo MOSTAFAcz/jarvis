@@ -354,6 +354,7 @@ def test_context_methods_are_read_only_and_validated(
     [
         ("get_issue", ("owner", "repo", 0)),
         ("get_issue", ("owner", "repo", "²")),
+        ("get_issue", ("owner", "repo", "١٢٣")),
         ("get_pull_request", ("owner", "repo", "abc")),
         ("get_issue_comment", ("owner", "repo", -1)),
         ("get_workflow_run", ("owner", "repo", "")),

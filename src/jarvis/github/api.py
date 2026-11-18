@@ -29,6 +29,7 @@ MAX_RESPONSE_BYTES = 1024 * 1024
 _SAFE_PATH = re.compile(r"^/[A-Za-z0-9._~/-]*$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 _SAFE_SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_ASCII_DIGITS = re.compile(r"^[0-9]+$")
 
 
 class GitHubAPIError(RuntimeError):
@@ -67,7 +68,7 @@ def _validate_name(value: str, name: str) -> None:
 
 def _validate_id(value: int | str, name: str) -> str:
     text = str(value)
-    if not text.isdecimal() or len(text) > 32 or int(text) <= 0:
+    if not _ASCII_DIGITS.fullmatch(text) or len(text) > 32 or int(text) <= 0:
         raise GitHubAPIError(f"invalid GitHub {name}")
     return text
 

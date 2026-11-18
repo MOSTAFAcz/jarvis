@@ -15,8 +15,10 @@ from jarvis.core.config import Settings
 from jarvis.database.database import Database
 from jarvis.github.queue import (
     MAX_RETRY_AFTER_SECONDS,
+    JobStateError,
     QueueConfig,
     claim_job,
+    complete_job,
     fail_job,
     recover_expired_leases,
     release_worker_jobs,
@@ -319,6 +321,85 @@ def test_renew_lease_rejects_stale_owner(
         now="2026-11-18T00:01:00.000+00:00",
     )
     assert job_row(database, job_id)["lease_expires_at"] is None
+
+
+def test_complete_job_rejects_stale_owner(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+    new_lock = "2026-11-18T00:01:00.000+00:00"
+    with database.connection() as connection:
+        connection.execute(
+            "UPDATE github_jobs SET attempts = 2, locked_at = ?, "
+            "lease_expires_at = ? WHERE id = ?",
+            (new_lock, new_lock, job_id),
+        )
+        connection.commit()
+
+    with pytest.raises(JobStateError):
+        complete_job(database, job=claimed, now=new_lock)
+    row = job_row(database, job_id)
+    assert row["status"] == "running"
+    assert row["attempts"] == 2
+    assert row["locked_at"] == new_lock
+
+
+def test_fail_job_rejects_stale_owner(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+    new_lock = "2026-11-18T00:01:00.000+00:00"
+    with database.connection() as connection:
+        connection.execute(
+            "UPDATE github_jobs SET attempts = 2, locked_at = ?, "
+            "lease_expires_at = ? WHERE id = ?",
+            (new_lock, new_lock, job_id),
+        )
+        connection.commit()
+
+    with pytest.raises(JobStateError):
+        fail_job(
+            database,
+            config=queue_config,
+            job=claimed,
+            error="late failure",
+            now=new_lock,
+        )
+    assert job_row(database, job_id)["status"] == "running"
+
+
+def test_fail_job_redacts_error_before_persistence(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+
+    fail_job(
+        database,
+        config=queue_config,
+        job=claimed,
+        error="token=ghp_" + "abcdefghijklmnopqrstuvwxyz",
+        now=NOW,
+        permanent=True,
+    )
+
+    row = job_row(database, job_id)
+    assert "ghp_" not in row["last_error"]
+    assert "[redacted]" in row["last_error"]
+    with database.connection() as connection:
+        detail = connection.execute(
+            "SELECT detail FROM github_audit ORDER BY id DESC LIMIT 1"
+        ).fetchone()["detail"]
+    assert "ghp_" not in detail
+    assert "[redacted]" in detail
 
 
 def test_fail_job_permanent_dead_letters_immediately(

@@ -89,6 +89,7 @@ class Settings:
             "github_allowed_api_origins",
             tuple(normalize_origin(origin) for origin in self.github_allowed_api_origins),
         )
+        object.__setattr__(self, "host", self.host.strip())
         if self.github_app_id is not None:
             object.__setattr__(self, "github_app_id", self.github_app_id.strip())
         _validate_values(self)

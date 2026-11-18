@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import sqlite3
+import threading
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from jarvis.core.config import Settings
@@ -222,7 +224,7 @@ def test_heartbeat_renews_lease_during_long_running_job(
             worker_id="worker-a",
             shutdown_timeout=0.1,
         )
-        heartbeat = asyncio.create_task(worker._heartbeat(claimed))
+        heartbeat = asyncio.create_task(worker._heartbeat(claimed, asyncio.Event()))
         await asyncio.sleep(1.1)
         assert not heartbeat.done()
         heartbeat.cancel()
@@ -236,6 +238,115 @@ def test_heartbeat_renews_lease_during_long_running_job(
         ).fetchone()
     assert row is not None
     assert row["lease_expires_at"] > claimed.lease_expires_at
+
+
+def test_heartbeat_ignores_worker_stop_event_until_job_finishes(
+    settings: Settings, worker_settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    insert_job(database)
+    config = replace(queue_config, lease_seconds=1)
+    claimed = claim_job(database, config=config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+
+    async def scenario() -> None:
+        worker = GitHubWorker(
+            database,
+            worker_settings,
+            config=config,
+            worker_id="worker-a",
+        )
+        worker._stop_event.set()
+        heartbeat_stop = asyncio.Event()
+        heartbeat = asyncio.create_task(worker._heartbeat(claimed, heartbeat_stop))
+        await asyncio.sleep(0.4)
+        heartbeat_stop.set()
+        await heartbeat
+
+    asyncio.run(scenario())
+    with database.connection() as connection:
+        row = connection.execute(
+            "SELECT lease_expires_at FROM github_jobs WHERE id = ?", (claimed.id,)
+        ).fetchone()
+    assert row is not None
+    assert row["lease_expires_at"] > claimed.lease_expires_at
+
+
+def test_heartbeat_failure_does_not_prevent_completion(
+    settings: Settings,
+    worker_settings: Settings,
+    queue_config: QueueConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    config = replace(queue_config, lease_seconds=1)
+    claimed = claim_job(database, config=config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+
+    def failing_renew(*args, **kwargs) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("jarvis.github.worker.renew_lease", failing_renew)
+
+    async def handler(job) -> None:
+        await asyncio.sleep(0.7)
+
+    worker = GitHubWorker(
+        database,
+        worker_settings,
+        config=config,
+        handler=handler,
+        worker_id="worker-a",
+    )
+    asyncio.run(worker._process(claimed))
+    assert job_status(database, job_id) == "done"
+
+
+def test_shutdown_waits_for_in_flight_claim(
+    settings: Settings,
+    worker_settings: Settings,
+    queue_config: QueueConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = Database(settings.db_path)
+    insert_job(database)
+    claim_started = threading.Event()
+    claim_released = threading.Event()
+    release_called: list[bool] = []
+
+    def blocking_claim(*args, **kwargs) -> None:
+        claim_started.set()
+        assert claim_released.wait(2.0)
+        return None
+
+    def recording_release(*args, **kwargs) -> list[int]:
+        release_called.append(claim_released.is_set())
+        return []
+
+    monkeypatch.setattr("jarvis.github.worker.claim_job", blocking_claim)
+    monkeypatch.setattr("jarvis.github.worker.release_worker_jobs", recording_release)
+
+    async def scenario() -> None:
+        worker = GitHubWorker(
+            database,
+            worker_settings,
+            config=queue_config,
+            worker_id="worker-a",
+            shutdown_timeout=0.1,
+        )
+        await worker.start()
+        assert await asyncio.to_thread(claim_started.wait, 1.0)
+        task = worker.task
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0.05)
+        claim_released.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert release_called == [True]
 
 
 def test_concurrent_workers_do_not_process_the_same_job_twice(

@@ -263,6 +263,15 @@ def test_missing_event_identifier_is_rejected(github_auth_settings: Settings) ->
         asyncio.run(handler.handle(job))
 
 
+def test_non_ascii_event_identifier_is_rejected(github_auth_settings: Settings) -> None:
+    payload = issue_payload()
+    payload["issue"]["number"] = "١٢٣"
+    handler, job = make_handler(github_auth_settings, FakeAPI(), payload=payload)
+
+    with pytest.raises(ContextError, match="missing event identifier"):
+        asyncio.run(handler.handle(job))
+
+
 def test_rate_limit_error_preserves_retry_after(github_auth_settings: Settings) -> None:
     api = FakeAPI()
     api.error = GitHubRateLimitError(403, 42.0)

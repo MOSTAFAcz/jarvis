@@ -16,6 +16,16 @@ class _RedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg = redact_text(record.getMessage())
         record.args = ()
+        if record.exc_info:
+            exc_type, exc_value, exc_tb = record.exc_info
+            if exc_value is not None:
+                message = redact_text(str(exc_value))
+                try:
+                    safe_value = exc_type(message)
+                except Exception:
+                    safe_value = RuntimeError(message)
+                record.exc_info = (type(safe_value), safe_value, exc_tb)
+                record.exc_text = None
         return True
 
 

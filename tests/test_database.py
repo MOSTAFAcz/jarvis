@@ -56,6 +56,54 @@ def test_queue_indexes_support_hot_queries(settings: Settings) -> None:
         assert "idx_github_jobs_claim" in details
 
 
+def test_migration_004_upgrades_existing_v3_database(settings: Settings) -> None:
+    database = Database(settings.db_path)
+    database.initialize()
+    stamp = "2026-11-18T00:00:00+00:00"
+    with database.connection() as connection:
+        connection.execute(
+            "INSERT INTO github_events "
+            "(delivery_id, event, action, repository, installation_id, payload, received_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("delivery-v3", "push", None, "owner/repo", None, "{}", stamp),
+        )
+        connection.execute(
+            "INSERT INTO github_jobs "
+            "(delivery_id, kind, status, run_after, attempts, max_attempts, "
+            "created_at, updated_at) VALUES (?, ?, 'queued', ?, 0, 3, ?, ?)",
+            ("delivery-v3", "github.event", stamp, stamp, stamp),
+        )
+        for index in (
+            "idx_github_audit_delivery_outcome",
+            "idx_github_audit_event_outcome",
+            "idx_github_jobs_status_updated",
+        ):
+            connection.execute(f"DROP INDEX {index}")
+        connection.execute("UPDATE app_meta SET value = '3' WHERE key = 'schema_phase'")
+        connection.execute("PRAGMA user_version = 3")
+        connection.commit()
+
+    database.initialize()
+    with database.connection() as connection:
+        assert current_version(connection) == 4
+        indexes = {
+            str(row["name"])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        assert {
+            "idx_github_audit_delivery_outcome",
+            "idx_github_audit_event_outcome",
+            "idx_github_jobs_status_updated",
+        } <= indexes
+        assert connection.execute("SELECT COUNT(*) FROM github_jobs").fetchone()[0] == 1
+        phase = connection.execute(
+            "SELECT value FROM app_meta WHERE key = 'schema_phase'"
+        ).fetchone()[0]
+        assert phase == "4"
+
+
 def test_connection_pragmas(settings: Settings) -> None:
     database = Database(settings.db_path)
     database.initialize()

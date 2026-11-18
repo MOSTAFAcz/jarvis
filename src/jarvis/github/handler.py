@@ -28,6 +28,7 @@ SUPPORTED_EVENTS = frozenset(
 _SAFE_AUDIT = re.compile(r"^[A-Za-z0-9_.:/@=-]+$")
 _SAFE_REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_ASCII_DIGITS = re.compile(r"^[0-9]+$")
 
 logger = get_logger("jarvis.github.handler")
 
@@ -74,7 +75,12 @@ def _positive_id(value: object) -> int | str:
         raise ContextError("missing event identifier")
     if isinstance(value, int) and value > 0:
         return value
-    if isinstance(value, str) and value.isdecimal() and int(value) > 0:
+    if (
+        isinstance(value, str)
+        and len(value) <= 32
+        and _ASCII_DIGITS.fullmatch(value)
+        and int(value) > 0
+    ):
         return value
     raise ContextError("missing event identifier")
 

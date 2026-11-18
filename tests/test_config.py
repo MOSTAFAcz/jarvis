@@ -68,6 +68,11 @@ def test_invalid_settings_rejected(environ: dict[str, str], message: str) -> Non
         load_settings(environ=environ)
 
 
+def test_host_whitespace_is_normalized() -> None:
+    settings = load_settings(environ={"JARVIS_HOST": " 127.0.0.1 "})
+    assert settings.host == "127.0.0.1"
+
+
 def test_boolean_port_rejected(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_text("[server]\nport = true\n", encoding="utf-8")
