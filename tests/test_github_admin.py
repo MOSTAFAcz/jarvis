@@ -89,11 +89,27 @@ def test_admin_status_reports_state_without_secrets(worker_settings: Settings) -
     assert body["api_configured"] is True
     assert body["api_available"] is True
     assert body["database_healthy"] is True
-    assert body["counts"]["jobs"]["queued"] >= 0
+    assert body["metrics"]["jobs"]["queued"] >= 0
+    assert "audit_by_outcome" in body["metrics"]
+    assert "oldest_queued_seconds" in body["metrics"]
     text = response.text
     assert "test-webhook-secret" not in text
     assert "PRIVATE KEY" not in text
     assert "ghs-" not in text
+
+
+def test_admin_status_exposes_derived_metrics(github_auth_settings: Settings) -> None:
+    with TestClient(create_app(github_auth_settings), client=LOCAL) as client:
+        seed(client.app.state.database, github_auth_settings)
+        response = client.get("/github/admin/status")
+
+    assert response.status_code == 200
+    metrics = response.json()["metrics"]
+    assert metrics["events"] == 2
+    assert metrics["jobs"]["done"] == 1
+    assert metrics["jobs"]["queued"] == 1
+    assert metrics["audit_by_outcome"]["accepted"] == 2
+    assert metrics["oldest_queued_seconds"] is not None
 
 
 def test_admin_lists_events_jobs_and_audit(github_auth_settings: Settings) -> None:

@@ -8,18 +8,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from jarvis.core.redaction import redact_text
 from jarvis.database.database import Database
 
 _SAFE_TEXT = re.compile(r"^[A-Za-z0-9_.:@/ +,'()\[\]=?&%-]*$")
 _JOB_STATUSES = ("queued", "running", "done", "failed", "dead")
-_REDACTIONS = (
-    re.compile(r"gh[pousr]_[A-Za-z0-9]{16,}", re.IGNORECASE),
-    re.compile(r"github_pat_[A-Za-z0-9_]{16,}", re.IGNORECASE),
-    re.compile(r"-----BEGIN[^-]*PRIVATE KEY-----.*?-----END[^-]*PRIVATE KEY-----", re.DOTALL),
-    re.compile(r"(?i)(authorization\s*[:=]\s*)(bearer\s+)?\S+"),
-    re.compile(r"(?i)(token\s*[:=]\s*)\S+"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
-)
 
 
 @dataclass(frozen=True)
@@ -60,9 +53,7 @@ def load_delivery(database: Database, delivery_id: str) -> DeliveryRecord | None
 def _safe_text(value: object, limit: int) -> str | None:
     if value is None:
         return None
-    text = " ".join(str(value).split())
-    for pattern in _REDACTIONS:
-        text = pattern.sub("[redacted]", text)
+    text = redact_text(" ".join(str(value).split()))
     if not text or len(text) > limit or not _SAFE_TEXT.fullmatch(text):
         return None
     return text
@@ -247,6 +238,49 @@ def github_counts(database: Database) -> dict[str, Any]:
         "events": events,
         "jobs": {status: jobs.get(status, 0) for status in _JOB_STATUSES},
         "audit": audit,
+    }
+
+
+def _age_seconds(value: object | None, now: datetime) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return round(max(0.0, (now - moment.astimezone(UTC)).total_seconds()), 3)
+
+
+def github_metrics(database: Database) -> dict[str, Any]:
+    counts = github_counts(database)
+    now = datetime.now(UTC)
+    with database.connection() as connection:
+        events_by_event = {
+            str(row["event"]): int(row["count"])
+            for row in connection.execute(
+                "SELECT event, COUNT(*) AS count FROM github_events GROUP BY event"
+            )
+        }
+        audit_by_outcome = {
+            str(row["outcome"]): int(row["count"])
+            for row in connection.execute(
+                "SELECT outcome, COUNT(*) AS count FROM github_audit GROUP BY outcome"
+            )
+        }
+        oldest_queued = connection.execute(
+            "SELECT MIN(run_after) AS value FROM github_jobs WHERE status = 'queued'"
+        ).fetchone()["value"]
+        oldest_running = connection.execute(
+            "SELECT MIN(locked_at) AS value FROM github_jobs WHERE status = 'running'"
+        ).fetchone()["value"]
+    return {
+        **counts,
+        "events_by_event": events_by_event,
+        "audit_by_outcome": audit_by_outcome,
+        "oldest_queued_seconds": _age_seconds(oldest_queued, now),
+        "oldest_running_seconds": _age_seconds(oldest_running, now),
     }
 
 

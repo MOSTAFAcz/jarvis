@@ -6,9 +6,17 @@ import logging
 from typing import TextIO
 
 from .config import Settings
+from .redaction import redact_text
 
 LOG_FORMAT = "%(asctime)s %(levelname)-8s %(name)s | %(message)s"
 _LOGGER_NAME = "jarvis"
+
+
+class _RedactingFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact_text(record.getMessage())
+        record.args = ()
+        return True
 
 
 class _JarvisStreamHandler(logging.StreamHandler):
@@ -29,6 +37,7 @@ def configure_logging(settings: Settings, stream: TextIO | None = None) -> loggi
             logger.removeHandler(handler)
 
     handler = _JarvisStreamHandler(stream)
+    handler.addFilter(_RedactingFilter())
     handler.setFormatter(logging.Formatter(LOG_FORMAT))
     logger.addHandler(handler)
     return logger

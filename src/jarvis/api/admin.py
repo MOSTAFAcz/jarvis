@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from jarvis.core.logging import get_logger
 from jarvis.github.repository import (
-    github_counts,
+    github_metrics,
     github_schema_ready,
     list_audit,
     list_events,
@@ -63,7 +63,7 @@ def admin_status(request: Request) -> dict[str, Any]:
     database_healthy = bool(database.check_health())
     try:
         schema_ready = database_healthy and github_schema_ready(database)
-        counts = github_counts(database) if schema_ready else None
+        metrics = github_metrics(database) if schema_ready else None
     except (OSError, sqlite3.Error) as exc:
         raise _database_unavailable(exc, "status") from None
     payload: dict[str, Any] = {
@@ -84,7 +84,7 @@ def admin_status(request: Request) -> dict[str, Any]:
             "max_attempts": settings.github_max_attempts,
         },
         "api_timeout_seconds": settings.github_api_timeout_seconds,
-        "counts": counts,
+        "metrics": metrics,
     }
     if not schema_ready:
         raise HTTPException(status_code=503, detail=payload)
