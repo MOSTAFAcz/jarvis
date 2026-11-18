@@ -14,6 +14,7 @@ import pytest
 from jarvis.core.config import Settings
 from jarvis.database.database import Database
 from jarvis.github.queue import (
+    MAX_RETRY_AFTER_SECONDS,
     QueueConfig,
     claim_job,
     fail_job,
@@ -287,3 +288,101 @@ def test_queue_config_rejects_invalid_values() -> None:
 def test_queue_helper_uses_utc(settings: Settings, tmp_path: Path) -> None:
     assert timestamp("2026-11-18T00:00:00+00:00") == NOW
     assert settings.db_path == tmp_path / "jarvis.db"
+
+
+def test_fail_job_respects_rate_limit_retry_after(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+
+    class RateLimitedError(Exception):
+        retry_after = 42.0
+
+    outcome = fail_job(
+        database,
+        config=queue_config,
+        job=claimed,
+        error=RateLimitedError("rate_limited"),
+        now=NOW,
+        retry_after=42.0,
+    )
+
+    assert outcome == "retry_scheduled"
+    expected = timestamp(datetime.fromisoformat(NOW) + timedelta(seconds=42))
+    assert job_row(database, job_id)["run_after"] == expected
+    details = audit_details(database, "retry_scheduled")
+    assert any("delay_seconds=42.000" in detail for detail in details)
+
+
+def test_fail_job_ignores_invalid_retry_after(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+
+    fail_job(
+        database,
+        config=queue_config,
+        job=claimed,
+        error="invalid",
+        now=NOW,
+        retry_after=float("nan"),
+    )
+
+    delay = retry_delay(
+        1, queue_config.retry_base_seconds, queue_config.retry_max_seconds
+    )
+    expected = timestamp(datetime.fromisoformat(NOW) + timedelta(seconds=delay))
+    assert job_row(database, job_id)["run_after"] == expected
+
+
+def test_fail_job_clamps_oversized_retry_after(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+
+    fail_job(
+        database,
+        config=queue_config,
+        job=claimed,
+        error="invalid",
+        now=NOW,
+        retry_after=10**18,
+    )
+
+    expected = timestamp(
+        datetime.fromisoformat(NOW) + timedelta(seconds=MAX_RETRY_AFTER_SECONDS)
+    )
+    assert job_row(database, job_id)["run_after"] == expected
+
+
+def test_fail_job_ignores_non_numeric_retry_after(
+    settings: Settings, queue_config: QueueConfig
+) -> None:
+    database = Database(settings.db_path)
+    job_id = insert_job(database)
+    claimed = claim_job(database, config=queue_config, worker_id="worker-a", now=NOW)
+    assert claimed is not None
+
+    fail_job(
+        database,
+        config=queue_config,
+        job=claimed,
+        error="invalid",
+        now=NOW,
+        retry_after="not-a-number",
+    )
+
+    delay = retry_delay(
+        1, queue_config.retry_base_seconds, queue_config.retry_max_seconds
+    )
+    expected = timestamp(datetime.fromisoformat(NOW) + timedelta(seconds=delay))
+    assert job_row(database, job_id)["run_after"] == expected

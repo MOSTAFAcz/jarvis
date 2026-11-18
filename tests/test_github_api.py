@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import urllib.error
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 
 import pytest
@@ -306,3 +307,91 @@ def test_post_is_limited_to_installation_token_endpoints(
     transport = GitHubTransport(github_auth_settings, opener=FakeOpener([]))
     with pytest.raises(GitHubAPIError, match="only installation token creation"):
         transport.request_json("POST", "/app/installations/1/access_tokens/evil")
+
+
+@pytest.mark.parametrize(
+    ("method", "args", "expected_path"),
+    [
+        ("get_issue", ("owner", "repo", 7), "/repos/owner/repo/issues/7"),
+        ("get_pull_request", ("owner", "repo", "7"), "/repos/owner/repo/pulls/7"),
+        (
+            "get_issue_comment",
+            ("owner", "repo", 99),
+            "/repos/owner/repo/issues/comments/99",
+        ),
+        (
+            "get_workflow_run",
+            ("owner", "repo", 99),
+            "/repos/owner/repo/actions/runs/99",
+        ),
+        (
+            "get_commit",
+            ("owner", "repo", "ABCDEF1234567890"),
+            "/repos/owner/repo/commits/abcdef1234567890",
+        ),
+    ],
+)
+def test_context_methods_are_read_only_and_validated(
+    github_auth_settings: Settings,
+    method: str,
+    args: tuple[object, ...],
+    expected_path: str,
+) -> None:
+    opener = FakeOpener([FakeResponse({"ok": True})])
+    client = GitHubAPIClient(
+        GitHubTransport(github_auth_settings, opener=opener),
+        provider_for(github_auth_settings, ["ghs-test"]),
+    )
+
+    assert getattr(client, method)(*args) == {"ok": True}
+    request, _ = opener.requests[0]
+    assert request.full_url == f"https://api.github.com{expected_path}"
+    assert request.get_method() == "GET"
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("get_issue", ("owner", "repo", 0)),
+        ("get_issue", ("owner", "repo", "²")),
+        ("get_pull_request", ("owner", "repo", "abc")),
+        ("get_issue_comment", ("owner", "repo", -1)),
+        ("get_workflow_run", ("owner", "repo", "")),
+        ("get_commit", ("owner", "repo", "not-a-sha")),
+    ],
+)
+def test_context_methods_reject_invalid_identifiers(
+    github_auth_settings: Settings,
+    method: str,
+    args: tuple[object, ...],
+) -> None:
+    client = GitHubAPIClient(
+        GitHubTransport(github_auth_settings, opener=FakeOpener([])),
+        provider_for(github_auth_settings, ["ghs-test"]),
+    )
+    with pytest.raises(GitHubAPIError, match="invalid GitHub"):
+        getattr(client, method)(*args)
+
+
+def test_403_with_retry_after_is_rate_limited(github_auth_settings: Settings) -> None:
+    opener = FakeOpener([http_error(403, {"Retry-After": "7", "X-RateLimit-Remaining": "10"})])
+    client = GitHubAPIClient(
+        GitHubTransport(github_auth_settings, opener=opener),
+        provider_for(github_auth_settings, ["ghs-test"]),
+    )
+    with pytest.raises(GitHubRateLimitError) as exc_info:
+        client.get_rate_limit()
+    assert exc_info.value.retry_after == 7.0
+
+
+def test_http_date_retry_after_is_parsed(github_auth_settings: Settings) -> None:
+    moment = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    opener = FakeOpener([http_error(429, {"Retry-After": moment})])
+    client = GitHubAPIClient(
+        GitHubTransport(github_auth_settings, opener=opener),
+        provider_for(github_auth_settings, ["ghs-test"]),
+    )
+    with pytest.raises(GitHubRateLimitError) as exc_info:
+        client.get_rate_limit()
+    assert exc_info.value.retry_after is not None
+    assert 25 <= exc_info.value.retry_after <= 31

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from jarvis.database.database import Database
+
+MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,16 @@ def retry_delay(attempt: int, base_seconds: float, max_seconds: float) -> float:
     if attempt < 1:
         raise ValueError("attempt must be at least 1")
     return min(max_seconds, base_seconds * (2 ** (attempt - 1)))
+
+
+def _bounded_retry_after(value: object) -> float | None:
+    try:
+        delay = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(delay) or delay <= 0:
+        return None
+    return min(delay, MAX_RETRY_AFTER_SECONDS)
 
 
 def _error_text(error: BaseException | str) -> str:
@@ -123,6 +136,7 @@ def _finish_attempt_locked(
     error_detail: str,
     reason: str,
     stamp: str,
+    retry_after: float | None = None,
 ) -> str | None:
     worker_clause = ""
     worker_params: tuple[str, ...] = ()
@@ -151,6 +165,9 @@ def _finish_attempt_locked(
     else:
         status = "queued"
         delay = retry_delay(attempts, config.retry_base_seconds, config.retry_max_seconds)
+        bounded_retry_after = _bounded_retry_after(retry_after)
+        if bounded_retry_after is not None:
+            delay = max(delay, bounded_retry_after)
         run_after = timestamp(datetime.fromisoformat(stamp) + timedelta(seconds=delay))
         outcome = "retry_scheduled"
         detail = (
@@ -322,6 +339,7 @@ def fail_job(
     job: ClaimedJob,
     error: BaseException | str,
     now: datetime | str | None = None,
+    retry_after: float | None = None,
 ) -> str:
     stamp = timestamp(now)
     with database.connection() as connection:
@@ -335,6 +353,7 @@ def fail_job(
                 error_detail=_error_text(error),
                 reason="handler_error",
                 stamp=stamp,
+                retry_after=retry_after,
             )
             if outcome is None:
                 raise JobStateError(f"job {job.id} is no longer owned by {job.worker_id}")

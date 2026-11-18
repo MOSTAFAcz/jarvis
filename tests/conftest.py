@@ -64,11 +64,15 @@ def github_client(github_settings: Settings) -> Iterator[TestClient]:
 
 
 @pytest.fixture
-def worker_settings(settings: Settings) -> Settings:
+def worker_settings(settings: Settings, generated_rsa_key) -> Settings:
+    _, key_path = generated_rsa_key
     return replace(
         settings,
         github_enabled=True,
         github_worker_enabled=True,
+        github_app_id="12345",
+        github_installation_id=67890,
+        github_private_key_path=key_path,
         github_webhook_secret="test-webhook-secret",
         github_queue_poll_seconds=0.01,
         github_job_lease_seconds=60,
@@ -109,4 +113,17 @@ def github_auth_settings(settings: Settings, generated_rsa_key) -> Settings:
         github_private_key_path=key_path,
         github_webhook_secret="test-webhook-secret",
         github_api_timeout_seconds=2.0,
+    )
+
+
+@pytest.fixture
+def github_worker_auth_settings(github_auth_settings: Settings) -> Settings:
+    return replace(
+        github_auth_settings,
+        github_worker_enabled=True,
+        github_queue_poll_seconds=0.01,
+        github_job_lease_seconds=60,
+        github_retry_base_seconds=0.01,
+        github_retry_max_seconds=0.05,
+        github_max_attempts=3,
     )

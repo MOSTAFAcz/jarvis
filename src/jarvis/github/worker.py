@@ -180,6 +180,7 @@ class GitHubWorker:
                     config=self.config,
                     job=job,
                     error=exc,
+                    retry_after=getattr(exc, "retry_after", None),
                 )
                 logger.warning(
                     "event=github.worker.job_failed worker_id=%s job_id=%d "

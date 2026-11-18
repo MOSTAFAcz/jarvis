@@ -7,6 +7,8 @@ import re
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
 MAX_RESPONSE_BYTES = 1024 * 1024
 _SAFE_PATH = re.compile(r"^/[A-Za-z0-9._~/-]*$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+_SAFE_SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
 
 class GitHubAPIError(RuntimeError):
@@ -61,13 +64,34 @@ def _validate_name(value: str, name: str) -> None:
         raise GitHubAPIError(f"invalid GitHub {name}")
 
 
-def _parse_retry_after(value: str | None) -> float | None:
+def _validate_id(value: int | str, name: str) -> str:
+    text = str(value)
+    if not text.isdecimal() or len(text) > 32 or int(text) <= 0:
+        raise GitHubAPIError(f"invalid GitHub {name}")
+    return text
+
+
+def _validate_sha(value: str, name: str) -> str:
+    if not isinstance(value, str) or not _SAFE_SHA.fullmatch(value):
+        raise GitHubAPIError(f"invalid GitHub {name}")
+    return value.lower()
+
+
+def _parse_retry_after(value: str | None, now: datetime | None = None) -> float | None:
     if not value:
         return None
     try:
         return float(value)
     except ValueError:
+        pass
+    try:
+        moment = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
         return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    reference = now or datetime.now(UTC)
+    return max(0.0, (moment - reference).total_seconds())
 
 
 class GitHubTransport:
@@ -125,9 +149,12 @@ class GitHubTransport:
             raise GitHubAPIError("GitHub API redirect rejected") from None
         except urllib.error.HTTPError as exc:
             status_code = int(exc.code)
-            retry_after = _parse_retry_after(exc.headers.get("Retry-After"))
+            retry_after_header = exc.headers.get("Retry-After")
+            retry_after = _parse_retry_after(retry_after_header, datetime.now(UTC))
             remaining = exc.headers.get("X-RateLimit-Remaining")
-            if status_code == 429 or (status_code == 403 and remaining == "0"):
+            if status_code == 429 or (
+                status_code == 403 and (remaining == "0" or retry_after_header)
+            ):
                 raise GitHubRateLimitError(status_code, retry_after) from None
             raise GitHubHTTPError(status_code) from None
         except TimeoutError:
@@ -189,6 +216,50 @@ class GitHubAPIClient:
         _validate_name(owner, "owner")
         _validate_name(repo, "repository")
         return self.get_json(f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}")
+
+    def get_issue(self, owner: str, repo: str, number: int | str) -> dict[str, Any]:
+        return self._item(owner, repo, "issues", number)
+
+    def get_pull_request(self, owner: str, repo: str, number: int | str) -> dict[str, Any]:
+        return self._item(owner, repo, "pulls", number)
+
+    def get_issue_comment(self, owner: str, repo: str, comment_id: int | str) -> dict[str, Any]:
+        _validate_name(owner, "owner")
+        _validate_name(repo, "repository")
+        identifier = _validate_id(comment_id, "comment ID")
+        return self.get_json(
+            f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/issues/comments/{identifier}"
+        )
+
+    def get_workflow_run(self, owner: str, repo: str, run_id: int | str) -> dict[str, Any]:
+        _validate_name(owner, "owner")
+        _validate_name(repo, "repository")
+        identifier = _validate_id(run_id, "workflow run ID")
+        return self.get_json(
+            f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/actions/runs/{identifier}"
+        )
+
+    def get_commit(self, owner: str, repo: str, sha: str) -> dict[str, Any]:
+        _validate_name(owner, "owner")
+        _validate_name(repo, "repository")
+        commit_sha = _validate_sha(sha, "commit SHA")
+        return self.get_json(
+            f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/commits/{commit_sha}"
+        )
+
+    def _item(
+        self,
+        owner: str,
+        repo: str,
+        collection: str,
+        identifier: int | str,
+    ) -> dict[str, Any]:
+        _validate_name(owner, "owner")
+        _validate_name(repo, "repository")
+        number = _validate_id(identifier, "issue number")
+        return self.get_json(
+            f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/{collection}/{number}"
+        )
 
     def _get(self, path: str, token: str) -> dict[str, Any]:
         return self.transport.request_json(

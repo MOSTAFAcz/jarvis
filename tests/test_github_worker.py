@@ -291,7 +291,8 @@ def test_app_lifecycle_starts_worker_only_when_enabled(
         assert worker.running is True
 
     assert worker.running is False
-    assert job_status(database, job_id) == "done"
+    assert job_attempts(database, job_id) >= 1
+    assert job_status(database, job_id) in {"queued", "dead"}
 
 
 def test_worker_release_uses_transaction_rollback_on_failure(

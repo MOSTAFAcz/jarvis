@@ -22,6 +22,27 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
+def load_delivery(database: Database, delivery_id: str) -> DeliveryRecord | None:
+    with database.connection() as connection:
+        row = connection.execute(
+            "SELECT delivery_id, event, action, repository, installation_id, payload "
+            "FROM github_events WHERE delivery_id = ?",
+            (delivery_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return DeliveryRecord(
+        delivery_id=str(row["delivery_id"]),
+        event=str(row["event"]),
+        action=str(row["action"]) if row["action"] is not None else None,
+        repository=str(row["repository"]) if row["repository"] is not None else None,
+        installation_id=(
+            str(row["installation_id"]) if row["installation_id"] is not None else None
+        ),
+        payload=str(row["payload"]),
+    )
+
+
 def record_delivery(
     database: Database,
     record: DeliveryRecord,
