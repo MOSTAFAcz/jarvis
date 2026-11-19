@@ -29,7 +29,7 @@ This directory contains deployment templates only. M6.1 did not contact, inspect
 - No runtime dependency requires compilation on aarch64 with Python 3.13.
 - SQLite is provided by the Python standard library and needs no separate apt package.
 - `systemd` in Debian 13 supports the resource and filesystem hardening directives used by `jarvis.service`.
-- Raspberry Pi OS Trixie uses tmpfs for `/tmp`; the service should not place large or persistent files there. The configured database and backups live under `/var/lib/jarvis` and `/var/backups/jarvis`.
+- Do not place large or persistent service files in `/tmp`; the configured database and backups live under `/var/lib/jarvis` and `/var/backups/jarvis`.
 
 Compatibility has been verified from package metadata and offline wheel resolution only. It has not yet been verified on the actual Raspberry Pi.
 
@@ -53,13 +53,16 @@ Changes made:
 - Removed `rsync --delete`.
 - Added `JARVIS_DEPLOY_CONFIRM=DEPLOY` guard.
 - Rejects `master`, `main` and dirty working trees.
-- Verifies Debian 13, aarch64, Python 3.13, the `jarvis` user and required remote tools.
-- Requires `/etc/jarvis/jarvis.env` and `/etc/jarvis/config.toml` to exist.
-- Creates a timestamped, checksummed pre-deployment backup before any changes.
-- Excludes local config, environment files, databases and key material from rsync.
+- Uses `bash -s` heredocs for remote compound commands so `set -euo pipefail` and quoting are preserved.
+- Verifies Debian 13, aarch64, Python 3.13, `ensurepip`, the `jarvis` user and required remote tools.
+- Requires passwordless sudo, `/etc/jarvis/jarvis.env` and `/etc/jarvis/config.toml` readable by `jarvis`.
+- Stops the service before taking a timestamped, checksummed backup and verifies the checksum.
+- Excludes virtual environments, local config, environment files, databases and key material from rsync and backup archives.
+- Runs rsync, dependency installation, migration and venv swap as `jarvis`, avoiding root-owned database files.
 - Installs dependencies into `.venv.next` with `--only-binary=:all:`, verifies import, then swaps the venv after migration validation.
-- Stops the service, applies and verifies migrations, then enables and starts the service.
-- Verifies `systemctl is-active` and `/health` from loopback after start.
+- Asserts schema version 4, `integrity_check=ok`, schema phase 4 and installed migration files before swapping the venv.
+- Enables and starts the service, then verifies `systemctl is-active`, `/health` and `/status` from loopback.
+- Leaves the service stopped with a clear error message if a later step fails; rollback instructions must then be followed.
 
 ## Required secrets and GitHub App settings
 
@@ -118,13 +121,14 @@ Before running `deploy/deploy.sh`:
 
 1. Confirm the maintenance window and record the exact local commit to be deployed.
 2. Take a full disk or image backup outside the Pi if an OS-level change is involved.
-3. Run the script's automatic backup, which writes:
+3. The script stops the service before taking the automatic backup.
+4. The script writes and verifies:
    - `/var/backups/jarvis/<timestamp>/predeploy.tar.gz`
    - `/var/backups/jarvis/<timestamp>/predeploy.tar.gz.sha256`
-4. Verify the checksum on the Pi before proceeding:
+5. Confirm the checksum on the Pi before proceeding:
    - `sudo sha256sum -c /var/backups/jarvis/<timestamp>/predeploy.tar.gz.sha256`
-5. Copy the backup archive and checksum off the Pi to independent storage.
-6. Record the pre-deployment service state, database version and commit hash:
+6. Copy the backup archive and checksum off the Pi to independent storage.
+7. Record the pre-deployment service state, database version and commit hash:
    - `systemctl is-active jarvis`
    - `sha256sum /var/lib/jarvis/jarvis.db*`
    - `curl -fsS http://127.0.0.1:8000/status`
@@ -132,11 +136,14 @@ Before running `deploy/deploy.sh`:
 Example manual backup command for an emergency snapshot:
 
 ```bash
+sudo systemctl stop jarvis
 sudo install -d -o root -g root -m 0700 /var/backups/jarvis/manual
-sudo tar -C / -czf /var/backups/jarvis/manual/predeploy.tar.gz \
+sudo tar -C / --exclude='opt/jarvis/.venv*' -czf \
+  /var/backups/jarvis/manual/predeploy.tar.gz \
   etc/jarvis var/lib/jarvis opt/jarvis etc/systemd/system/jarvis.service
 sudo sha256sum /var/backups/jarvis/manual/predeploy.tar.gz \
   > /var/backups/jarvis/manual/predeploy.tar.gz.sha256
+sudo sha256sum -c /var/backups/jarvis/manual/predeploy.tar.gz.sha256
 ```
 
 ## Deployment and migration
@@ -151,31 +158,48 @@ The script performs the migration while the service is stopped. Manual migration
 
 ```bash
 sudo systemctl stop jarvis
+sudo -u jarvis bash -s <<'REMOTE'
+set -euo pipefail
 set -a
 . /etc/jarvis/jarvis.env
 set +a
 cd /opt/jarvis
 .venv/bin/python - <<'PY'
 from jarvis.core.config import get_settings
-from jarvis.database.database import Database
+from jarvis.database.database import MIGRATIONS_DIR, Database
 from jarvis.database.migrator import current_version
 
 database = Database(get_settings().db_path)
 database.initialize()
 connection = database.connect()
-print(f"schema_version={current_version(connection)}")
-print(f"integrity={connection.execute('PRAGMA integrity_check').fetchone()[0]}")
+version = current_version(connection)
+integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
+phase_row = connection.execute(
+    "SELECT value FROM app_meta WHERE key = 'schema_phase'"
+).fetchone()
+phase = None if phase_row is None else str(phase_row[0])
+migrations = {path.name for path in MIGRATIONS_DIR.glob("*.sql")}
+expected = {
+    "001_init.sql",
+    "002_github.sql",
+    "003_queue_lease.sql",
+    "004_queue_indexes.sql",
+}
+assert version == 4
+assert integrity == "ok"
+assert phase == "4"
+assert expected <= migrations
+print(f"schema_version={version} integrity={integrity} schema_phase={phase}")
 connection.close()
 PY
+REMOTE
 sudo systemctl start jarvis
 ```
 
 Expected result:
 
-- `schema_version=4`
-- `integrity=ok`
-- `app_meta.schema_phase=4`
-- all four migration files present under `/opt/jarvis/src/jarvis/database/migrations`
+- `schema_version=4 integrity=ok schema_phase=4`
+- all four migration files present in the installed package's migrations directory
 
 ## Rollback
 
@@ -185,11 +209,14 @@ Application-only rollback, when the database schema is unchanged and version rem
 
 ```bash
 sudo systemctl stop jarvis
+sudo -u jarvis bash -s <<'REMOTE'
+set -euo pipefail
 cd /opt/jarvis
 if [[ -d .venv ]]; then mv .venv .venv.failed; fi
-mv .venv.previous-<timestamp> .venv
-sudo install -m 0644 /var/backups/jarvis/<timestamp>/predeploy.tar.gz /tmp/jarvis-backup.tar.gz
-sudo tar -C / -xzf /var/backups/jarvis/<timestamp>/predeploy.tar.gz opt/jarvis
+if [[ -d .venv.previous-<timestamp> ]]; then mv .venv.previous-<timestamp> .venv; fi
+REMOTE
+sudo tar -C / --exclude='opt/jarvis/.venv*' -xzf \
+  /var/backups/jarvis/<timestamp>/predeploy.tar.gz opt/jarvis
 sudo systemctl daemon-reload
 sudo systemctl start jarvis
 ```
@@ -199,14 +226,20 @@ Full rollback, including database/configuration:
 ```bash
 sudo systemctl stop jarvis
 sudo sha256sum -c /var/backups/jarvis/<timestamp>/predeploy.tar.gz.sha256
-sudo tar -C / -xzf /var/backups/jarvis/<timestamp>/predeploy.tar.gz \
+sudo tar -C / --exclude='opt/jarvis/.venv*' -xzf \
+  /var/backups/jarvis/<timestamp>/predeploy.tar.gz \
   etc/jarvis var/lib/jarvis opt/jarvis etc/systemd/system/jarvis.service
+sudo -u jarvis bash -s <<'REMOTE'
+set -euo pipefail
 cd /opt/jarvis
 if [[ -d .venv ]]; then mv .venv .venv.failed; fi
 if [[ -d .venv.previous-<timestamp> ]]; then mv .venv.previous-<timestamp> .venv; fi
+REMOTE
 sudo systemctl daemon-reload
 sudo systemctl start jarvis
 ```
+
+If no matching `.venv.previous-<timestamp>` exists, rebuild the environment as `jarvis` with `python3 -m venv .venv` and install `requirements.lock.txt` plus the package wheel/source before starting the service.
 
 After any rollback, verify:
 
@@ -279,5 +312,6 @@ Exit criteria:
 - Approved webhook exposure plan; the current application is loopback-only.
 - Real secrets and GitHub App settings provisioned outside the repository by the operator.
 - Independent backup copied off the Pi and checksum verified.
+- Operator review and acceptance of the corrected deployment script after the final safety findings.
 - Operator acceptance of this deployment, verification and rollback plan.
 - No permission to perform any of those actions was granted during M6.1.

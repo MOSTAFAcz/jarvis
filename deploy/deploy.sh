@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+trap 'echo "deployment failed; service may be stopped; follow deploy/README.md rollback" >&2' ERR
+
 : "${PI_HOST:?Set PI_HOST to the Raspberry Pi SSH host}"
 : "${JARVIS_DEPLOY_CONFIRM:?Set JARVIS_DEPLOY_CONFIRM=DEPLOY to confirm deployment}"
 
@@ -27,13 +29,29 @@ SERVICE=jarvis
 BACKUP_NAME="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_DIR="$BACKUP_ROOT/$BACKUP_NAME"
 
-ssh "$PI_HOST" bash -lc 'set -euo pipefail; . /etc/os-release; [[ "$VERSION_ID" == "13" ]]; [[ "$(dpkg --print-architecture)" == "arm64" ]]; python3 -c "import sys; assert sys.version_info[:2] == (3, 13)"; id jarvis >/dev/null; command -v rsync >/dev/null; command -v tar >/dev/null; command -v curl >/dev/null'
+ssh "$PI_HOST" sudo -n true
 
-ssh "$PI_HOST" sudo install -d -o jarvis -g jarvis -m 0750 "$CONFIG_DIR" "$DATA_DIR"
+ssh "$PI_HOST" bash -s <<'REMOTE'
+set -euo pipefail
+. /etc/os-release
+[[ "$VERSION_ID" == "13" ]]
+[[ "$(dpkg --print-architecture)" == "arm64" ]]
+python3 -c 'import sys; assert sys.version_info[:2] == (3, 13)'
+python3 -c 'import ensurepip'
+id jarvis >/dev/null
+for tool in rsync tar curl; do
+  command -v "$tool" >/dev/null
+done
+REMOTE
+
+ssh "$PI_HOST" sudo install -d -o jarvis -g jarvis -m 0750 "$APP_DIR" "$DATA_DIR"
+ssh "$PI_HOST" sudo install -d -o root -g jarvis -m 0750 "$CONFIG_DIR"
 ssh "$PI_HOST" sudo install -d -o root -g root -m 0700 "$BACKUP_ROOT"
 ssh "$PI_HOST" sudo install -d -o root -g root -m 0700 "$BACKUP_DIR"
-ssh "$PI_HOST" test -f "$CONFIG_DIR/jarvis.env"
-ssh "$PI_HOST" test -f "$CONFIG_DIR/config.toml"
+ssh "$PI_HOST" sudo -u jarvis test -r "$CONFIG_DIR/jarvis.env"
+ssh "$PI_HOST" sudo -u jarvis test -r "$CONFIG_DIR/config.toml"
+
+ssh "$PI_HOST" sudo systemctl stop "$SERVICE" >/dev/null 2>&1 || true
 
 ssh "$PI_HOST" sudo bash -s "$BACKUP_DIR" <<'REMOTE'
 set -euo pipefail
@@ -48,11 +66,12 @@ if (( ${#paths[@]} == 0 )); then
   echo "nothing to back up" >&2
   exit 1
 fi
-tar -C / -czf "$backup_dir/predeploy.tar.gz" "${paths[@]}"
+tar -C / --exclude='opt/jarvis/.venv*' -czf "$backup_dir/predeploy.tar.gz" "${paths[@]}"
 sha256sum "$backup_dir/predeploy.tar.gz" > "$backup_dir/predeploy.tar.gz.sha256"
+sha256sum -c "$backup_dir/predeploy.tar.gz.sha256"
 REMOTE
 
-rsync -av --checksum \
+rsync -av --checksum --rsync-path='sudo -u jarvis rsync' \
   --exclude '.git' \
   --exclude '.venv' \
   --exclude '__pycache__' \
@@ -69,11 +88,17 @@ rsync -av --checksum \
   --exclude '*.key' \
   ./ "${PI_HOST}:${APP_DIR}/"
 
-ssh "$PI_HOST" bash -lc "set -euo pipefail; cd '$APP_DIR'; python3 -m venv .venv.next; .venv.next/bin/pip install --no-cache-dir --only-binary=:all: -r requirements.lock.txt; .venv.next/bin/pip install --no-deps .; .venv.next/bin/python -c 'import jarvis.main'"
+ssh "$PI_HOST" sudo -u jarvis bash -s "$APP_DIR" <<'REMOTE'
+set -euo pipefail
+app_dir="$1"
+cd "$app_dir"
+python3 -m venv .venv.next
+.venv.next/bin/pip install --no-cache-dir --only-binary=:all: -r requirements.lock.txt
+.venv.next/bin/pip install --no-deps .
+.venv.next/bin/python -c 'import jarvis.main'
+REMOTE
 
-ssh "$PI_HOST" sudo systemctl stop "$SERVICE" >/dev/null 2>&1 || true
-
-ssh "$PI_HOST" sudo bash -s "$APP_DIR" "$CONFIG_DIR" <<'REMOTE'
+ssh "$PI_HOST" sudo -u jarvis bash -s "$APP_DIR" "$CONFIG_DIR" <<'REMOTE'
 set -euo pipefail
 app_dir="$1"
 config_dir="$2"
@@ -81,16 +106,67 @@ set -a
 . "$config_dir/jarvis.env"
 set +a
 cd "$app_dir"
-.venv.next/bin/python -c 'from jarvis.core.config import get_settings; from jarvis.database.database import Database; Database(get_settings().db_path).initialize()'
-.venv.next/bin/python -c 'from jarvis.core.config import get_settings; from jarvis.database.database import Database; from jarvis.database.migrator import current_version; connection = Database(get_settings().db_path).connect(); print("schema_version=" + str(current_version(connection))); print("integrity=" + str(connection.execute("PRAGMA integrity_check").fetchone()[0])); connection.close()'
+.venv.next/bin/python - <<'PY'
+from jarvis.core.config import get_settings
+from jarvis.database.database import MIGRATIONS_DIR, Database
+from jarvis.database.migrator import current_version
+
+database = Database(get_settings().db_path)
+database.initialize()
+connection = database.connect()
+version = current_version(connection)
+integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
+phase_row = connection.execute(
+    "SELECT value FROM app_meta WHERE key = 'schema_phase'"
+).fetchone()
+phase = None if phase_row is None else str(phase_row[0])
+migrations = {path.name for path in MIGRATIONS_DIR.glob("*.sql")}
+expected = {
+    "001_init.sql",
+    "002_github.sql",
+    "003_queue_lease.sql",
+    "004_queue_indexes.sql",
+}
+assert version == 4, f"unexpected schema version: {version}"
+assert integrity == "ok", f"integrity check failed: {integrity}"
+assert phase == "4", f"unexpected schema phase: {phase}"
+assert expected <= migrations, f"missing migrations: {sorted(expected - migrations)}"
+print(f"schema_version={version} integrity={integrity} schema_phase={phase}")
+connection.close()
+PY
 REMOTE
 
-ssh "$PI_HOST" bash -lc "set -euo pipefail; cd '$APP_DIR'; if [[ -d .venv ]]; then mv .venv '.venv.previous-$BACKUP_NAME'; fi; mv .venv.next .venv"
+ssh "$PI_HOST" sudo -u jarvis bash -s "$APP_DIR" "$BACKUP_NAME" <<'REMOTE'
+set -euo pipefail
+app_dir="$1"
+backup_name="$2"
+cd "$app_dir"
+if [[ -d .venv ]]; then
+  mv .venv ".venv.previous-$backup_name"
+fi
+mv .venv.next .venv
+REMOTE
 
 ssh "$PI_HOST" sudo install -m 0644 "$APP_DIR/deploy/jarvis.service" "/etc/systemd/system/${SERVICE}.service"
 ssh "$PI_HOST" sudo systemctl daemon-reload
 ssh "$PI_HOST" sudo systemctl enable --now "$SERVICE"
 
-ssh "$PI_HOST" bash -lc "set -euo pipefail; for _ in {1..30}; do systemctl is-active --quiet '$SERVICE' && break; sleep 1; done; systemctl is-active '$SERVICE'; set -a; . '$CONFIG_DIR/jarvis.env'; set +a; curl -fsS \"http://127.0.0.1:\${JARVIS_PORT:-8000}/health\""
+ssh "$PI_HOST" sudo -u jarvis bash -s "$CONFIG_DIR" "$SERVICE" <<'REMOTE'
+set -euo pipefail
+config_dir="$1"
+service="$2"
+for _ in {1..30}; do
+  if systemctl is-active --quiet "$service"; then
+    break
+  fi
+  sleep 1
+done
+systemctl is-active "$service"
+set -a
+. "$config_dir/jarvis.env"
+set +a
+curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health"
+curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status"
+REMOTE
 
 echo "deployment complete; backup: $BACKUP_DIR"

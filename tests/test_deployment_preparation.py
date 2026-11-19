@@ -16,12 +16,16 @@ def test_deploy_script_requires_confirmation_and_checks_target() -> None:
     assert "JARVIS_DEPLOY_CONFIRM" in script
     assert 'JARVIS_DEPLOY_CONFIRM" != "DEPLOY' in script
     assert "--delete" not in script
+    assert "bash -lc" not in script
+    assert "bash -s" in script
     assert '"master"' in script
     assert '"main"' in script
     assert "git status --porcelain" in script
+    assert "sudo -n true" in script
     assert "VERSION_ID" in script
     assert "dpkg --print-architecture" in script
     assert "sys.version_info[:2] == (3, 13)" in script
+    assert "import ensurepip" in script
     assert "id jarvis" in script
 
 
@@ -29,16 +33,27 @@ def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     script = read_relative("deploy/deploy.sh")
     assert "predeploy.tar.gz" in script
     assert "predeploy.tar.gz.sha256" in script
-    assert "sha256sum" in script
+    assert "sha256sum -c" in script
+    assert script.index("sudo systemctl stop") < script.index("predeploy.tar.gz")
+    assert "--exclude='opt/jarvis/.venv*'" in script
     assert "config/config.toml" in script
     assert "*.pem" in script
     assert "*.key" in script
+    assert "--rsync-path='sudo -u jarvis rsync'" in script
+    assert "sudo -u jarvis bash -s" in script
     assert "python3 -m venv .venv.next" in script
     assert "--only-binary=:all:" in script
-    assert "Database(get_settings().db_path).initialize()" in script
-    assert "schema_version=" in script
-    assert "PRAGMA integrity_check" in script
-    assert ".venv.previous-$BACKUP_NAME" in script
+    assert "Database(get_settings().db_path)" in script
+    assert "initialize()" in script
+    assert "current_version(connection)" in script
+    assert "integrity_check" in script
+    assert "schema_phase" in script
+    assert 'schema_version={version}' in script
+    assert "MIGRATIONS_DIR" in script
+    assert '"004_queue_indexes.sql"' in script
+    assert '.venv.previous-"$backup_name"' in script or '.venv.previous-$backup_name' in script
+    assert 'curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health"' in script
+    assert 'curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status"' in script
 
 
 def test_systemd_unit_uses_expected_paths_and_hardening() -> None:
@@ -86,12 +101,16 @@ def test_deployment_documentation_lists_required_secrets_and_app_settings() -> N
         "Actions: read-only",
         "predeploy.tar.gz",
         "predeploy.tar.gz.sha256",
-        "schema_version=4",
-        "PRAGMA integrity_check",
+        "bash -s",
+        "sudo -u jarvis",
+        "0640",
+        "schema_version=4 integrity=ok schema_phase=4",
+        "installed package's migrations directory",
         "Four-hour stability window",
         "Twenty-four-hour soak",
     ):
         assert value in docs
+    assert "/tmp/jarvis-backup.tar.gz" not in docs
 
 
 def test_deployment_documentation_records_compatibility_evidence() -> None:
