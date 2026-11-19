@@ -2,7 +2,7 @@
 
 JARVIS is a personal monitoring assistant designed for a Raspberry Pi 5. This branch contains the Phase 1 foundation plus local Phase 2 work for GitHub webhook ingestion, a durable queue, a background worker, read-only context fetching and read-only administrative endpoints.
 
-GitHub support is disabled by default. Telegram, AI, monitoring, repair functionality and M6 are not implemented. Pi deployment is unchanged and has not been executed for Phase 2.
+GitHub support is disabled by default. Telegram, AI, monitoring, repair functionality and M6 runtime work are not implemented. M6.1 prepared local production-deployment documentation only; Pi deployment has not been executed.
 
 ## Requirements
 
@@ -107,7 +107,7 @@ The SQLite file is created on startup at `JARVIS_DB_PATH` (default `data/jarvis.
 
 ## Deployment (template only)
 
-`deploy/` contains a systemd unit, an example environment file and an SSH-based deployment script. These are templates and have not been executed for Phase 2:
+`deploy/` contains a systemd unit, an example environment file, a hardened deployment script and `deploy/README.md` with the M6.1 compatibility, backup, migration, rollback, secret and stability plans. These are templates and have not been executed for Phase 2 or M6.1:
 
 - Application: `/opt/jarvis`
 - Persistent data: `/var/lib/jarvis`
