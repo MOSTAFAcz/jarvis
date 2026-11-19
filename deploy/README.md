@@ -246,6 +246,15 @@ sudo systemctl start jarvis
 
 If no matching `.venv.previous-<timestamp>` exists, rebuild the environment as `jarvis` with `python3 -m venv .venv` and install `requirements.lock.txt` plus the package wheel/source before starting the service.
 
+If `deploy/deploy.sh` recorded a systemd unit backup, restore it explicitly when needed:
+
+```bash
+sudo cp /var/backups/jarvis/systemd-jarvis-<timestamp>.service.bak \
+  /etc/systemd/system/jarvis.service
+sudo chmod 0644 /etc/systemd/system/jarvis.service
+sudo systemctl daemon-reload
+```
+
 After any rollback, verify:
 
 - `systemctl is-active jarvis`
@@ -255,6 +264,62 @@ After any rollback, verify:
 - logs contain no secret values
 
 A rollback to a pre-v4 database is valid only together with the matching pre-v4 application code and restored database files.
+
+## M6.1.5 – Deployment failure simulation and recovery validation (local)
+
+**Environment:** simulated locally on this development machine using temporary directories and mocked/subprocess checks. **No** Raspberry Pi access, **no** SSH, **no** real GitHub traffic/credentials, **no** production changes.
+
+### Simulated failure scenarios and observed behavior (from automated tests)
+
+| Stage / scenario (simulated) | What was simulated | Result |
+|---|---|---|
+| Preflight: missing `JARVIS_DEPLOY_CONFIRM` | Run `deploy.sh` from a clean temp git repo (non-master) without env var | **Pass (by design):** exits non-zero; message indicates confirmation required. (Covered by `tests/test_deployment_failure_simulation2.py::test_preflight_requires_confirm`) |
+| Preflight: branch `master` | Temp git repo on `master`, clean tree | **Pass:** exits non-zero with “refusing deployment from branch master”. (`test_preflight_rejects_master_branch`) |
+| Preflight: dirty working tree | Temp git repo on allowed branch with uncommitted change | **Pass:** exits non-zero with “refusing deployment from a dirty working tree”. (`test_preflight_rejects_dirty_tree`) |
+| Rollback file ops: venv swap then restore | Temp dirs: `.venv` + `.venv.next` → move old to `.venv.previous-*`, move next to `.venv`, then simulate failure by moving failed `.venv` aside and restoring previous | **Pass:** previous `.venv` content restored (`marker_old`), failed venv preserved as `.venv.failed` (`marker_new`). (`tests/test_deployment_failure_simulation.py::test_rollback_restores_previous_venv_and_unit_from_backup_dir`) |
+| Rollback file ops: systemd unit restore | Temp `etc/systemd/system/jarvis.service` overwritten; backup copy restored from temp backup path | **Pass:** unit content restored from backup copy. (`test_rollback_restores_unit_file_from_backup_copy`) |
+| Backup content safety (tar exclude) | Temp tree with `.venv/` and data files; `tar` with `--exclude='opt/jarvis/.venv*'` | **Pass:** archive contains app/data files only; no `.venv` entries. (`test_backup_tar_excludes_venv_dirs`) |
+| SQLite WAL backup/restore + integrity | In-memory/temp SQLite with WAL, tables (`app_meta`, `github_events`, `github_jobs`), checkpoint, `sqlite3.Connection.backup`, restore to new file | **Pass:** `PRAGMA integrity_check` ok before/after; row counts and `schema_phase=4` preserved. (`test_sqlite_wal_backup_restore_and_integrity`) |
+| SQLite corruption recovery (file-level) | Overwrite live DB with invalid bytes, restore by copying known-good backup | **Pass:** integrity ok, data intact after restore. (`test_sqlite_restore_after_simulated_corruption_replaced_by_backup`) |
+
+### Not fully simulated on a real Pi (reviewed only / mocked boundaries)
+
+- Real `ssh`/`sudo`/`systemctl`/`rsync` execution against a Raspberry Pi. The production `deploy.sh` flow is **not** executed end-to-end here; only preflight guards and isolated filesystem/SQLite behaviors are tested.
+- Live service stop/start timing, `systemctl is-active` flapping, real `curl` against the running app, and actual `daemon-reload` side effects on a host.
+- True concurrent writers during a crash mid-write (WAL) beyond normal API usage patterns; tested checkpoint + backup API + file restore.
+- Real permission/ownership on the Pi (`chown`/`chmod` results) except static checks in `tests/test_deployment_preparation.py` for script/unit strings and documented expectations.
+
+### SQLite backup assessment (current implementation)
+
+- `deploy/deploy.sh` uses **stop-first** then creates a tarball of selected paths (excluding `.venv*`) and verifies a SHA-256 checksum. This is **operationally safer than hot backups** but is **not** equivalent to SQLite’s online/consistent backup API for a live DB file that might be touched unexpectedly.
+- Automated checks in this repo validate: (a) tar excludes venvs, (b) SQLite `backup()` API copies a consistent snapshot in-process and restored DB passes `integrity_check` and preserves representative rows. **Recommendation:** for production hardening, prefer `sqlite3` online backup (or `VACUUM INTO`/`.backup` via a controlled step) taken **after** `systemctl stop jarvis` (or under an exclusive lock) instead of relying solely on copying files in a tar while assuming quiescence; if tar is retained, document “service must be stopped” as mandatory (already stated) and consider adding an explicit `sqlite3 ... ".backup ..."` step in the runbook before tar for defense in depth. **Current M6.1.5 evidence does not prove Pi behavior**—only local behavior.
+
+### Deployment recovery checklist (operator)
+
+Before deploy:
+- [ ] On approved branch (not `master`/`main`), clean `git status --porcelain`.
+- [ ] `JARVIS_DEPLOY_CONFIRM=DEPLOY` set intentionally.
+- [ ] Off-Pi backup plan and independent storage identified.
+
+After deploy script success:
+- [ ] `systemctl is-active jarvis` OK.
+- [ ] `GET http://127.0.0.1:8000/health` and `/status` OK.
+- [ ] DB: schema v4, `integrity_check ok`, phase 4, migration files present (script does this; optionally re-run manual check).
+
+If deploy fails mid-way:
+- [ ] Note the failure point and that service may be stopped (by design). Do **not** start service until rollback/repair path chosen.
+- [ ] Use backup checksum + tar restore + venv restore procedure above; restore unit backup if applicable.
+- [ ] Verify health/status and DB integrity after recovery.
+
+If rollback performed:
+- [ ] Confirm which venv is active (`.venv` vs restored `previous-*`) and service logs are clean of secrets.
+- [ ] Record incident: commit, backup timestamp, reason.
+
+### Known limitations
+
+- No automated end-to-end test runs the full remote `deploy.sh` against a fake SSH target; coverage is static guards + local file/SQLite simulations.
+- `ERR` trap unit-restore behavior in `deploy.sh` depends on shell/remote quoting and the moment of failure; operators must still follow documented manual rollback.
+- No production safety claim is made from mocked/local tests alone.
 
 ## Post-deployment verification and stability test plan
 
