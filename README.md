@@ -115,10 +115,13 @@ The SQLite file is created on startup at `JARVIS_DB_PATH` (default `data/jarvis.
 
 Before using them on the Pi:
 
-1. Create the `jarvis` system user and confirm the SSH account can run `sudo` non-interactively.
-2. Copy `config/config.example.toml` to `/etc/jarvis/config.toml` and `deploy/jarvis.env.example` to `/etc/jarvis/jarvis.env`.
-3. Restrict both files with `sudo chmod 600 /etc/jarvis/*`.
-4. Run `PI_HOST=<user@pi> ./deploy/deploy.sh`. The script installs `python3-venv` and `python3-pip` through apt if `ensurepip` is missing.
+1. Install Debian 13 with Python 3.13, `python3-venv`, `python3-pip`, `rsync`, `tar` and `curl`. The script verifies these prerequisites but does not apt-install them.
+2. Create the `jarvis` system user, make `/opt/jarvis` writable by it and confirm the SSH account can run `sudo` non-interactively.
+3. Copy `config/config.example.toml` to `/etc/jarvis/config.toml` and `deploy/jarvis.env.example` to `/etc/jarvis/jarvis.env`.
+4. Set both files to `root:jarvis` with mode `0640` so the service user can read them.
+5. Run `PI_HOST=<operator-provided-host> JARVIS_DEPLOY_CONFIRM=DEPLOY ./deploy/deploy.sh`.
+
+See `deploy/README.md` for backups, migrations, rollback, required secrets, GitHub App settings and stability checks.
 
 No credentials are included; secrets belong only in the protected environment file.
 

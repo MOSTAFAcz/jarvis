@@ -56,6 +56,8 @@ Changes made:
 - Uses `bash -s` heredocs for remote compound commands so `set -euo pipefail` and quoting are preserved.
 - Verifies Debian 13, aarch64, Python 3.13, `ensurepip`, the `jarvis` user and required remote tools.
 - Requires passwordless sudo, `/etc/jarvis/jarvis.env` and `/etc/jarvis/config.toml` readable by `jarvis`.
+- Verifies ownership and mode of `/opt/jarvis` and `/var/lib/jarvis` are `jarvis:jarvis` and `750`.
+- Backs up the existing systemd unit file when present and attempts to restore it if a later step fails.
 - Stops the service before taking a timestamped, checksummed backup and verifies the checksum.
 - Excludes virtual environments, local config, environment files, databases and key material from rsync and backup archives.
 - Runs rsync, dependency installation, migration and venv swap as `jarvis`, avoiding root-owned database files.
@@ -113,7 +115,7 @@ File permissions:
 - `/etc/jarvis/config.toml`: owner `root:jarvis`, mode `0640` or stricter.
 - GitHub private key: owner `jarvis:jarvis`, mode `0600`.
 - `/var/lib/jarvis`: owner `jarvis:jarvis`, mode `0750`.
-- `/var/backups/jarvis`: owner `root:root`, mode `0700`.
+- `/var/backups/jarvis`: owner `root:root`, mode `0700`. Includes `predeploy.tar.gz`, its checksum and a backup copy of `/etc/systemd/system/jarvis.service` when it previously existed.
 
 ## Pre-deployment backup
 
@@ -125,6 +127,7 @@ Before running `deploy/deploy.sh`:
 4. The script writes and verifies:
    - `/var/backups/jarvis/<timestamp>/predeploy.tar.gz`
    - `/var/backups/jarvis/<timestamp>/predeploy.tar.gz.sha256`
+   - `/var/backups/jarvis/systemd-jarvis-<timestamp>.service.bak` when a previous unit file existed
 5. Confirm the checksum on the Pi before proceeding:
    - `sudo sha256sum -c /var/backups/jarvis/<timestamp>/predeploy.tar.gz.sha256`
 6. Copy the backup archive and checksum off the Pi to independent storage.
@@ -132,6 +135,8 @@ Before running `deploy/deploy.sh`:
    - `systemctl is-active jarvis`
    - `sha256sum /var/lib/jarvis/jarvis.db*`
    - `curl -fsS http://127.0.0.1:8000/status`
+
+`deploy/deploy.sh` keeps `root` `ReadWritePaths` at `/var/lib/jarvis` only and drops no capabilities. That is intentional because the service runs as `jarvis`; if the database location ever moves outside `/var/lib/jarvis`, the service unit must be reviewed.
 
 Example manual backup command for an emergency snapshot:
 

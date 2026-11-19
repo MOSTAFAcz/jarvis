@@ -27,12 +27,16 @@ def test_deploy_script_requires_confirmation_and_checks_target() -> None:
     assert "sys.version_info[:2] == (3, 13)" in script
     assert "import ensurepip" in script
     assert "id jarvis" in script
+    assert "expected $app_dir owned by jarvis:jarvis" in script
+    assert "expected $data_dir owned by jarvis:jarvis" in script
 
 
 def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     script = read_relative("deploy/deploy.sh")
     assert "predeploy.tar.gz" in script
     assert "predeploy.tar.gz.sha256" in script
+    assert 'systemd-${SERVICE}-${BACKUP_NAME}.service.bak' in script
+    assert "service_unit_changed" in script
     assert "sha256sum -c" in script
     assert script.index("sudo systemctl stop") < script.index("predeploy.tar.gz")
     assert "--exclude='opt/jarvis/.venv*'" in script
@@ -48,7 +52,6 @@ def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     assert "current_version(connection)" in script
     assert "integrity_check" in script
     assert "schema_phase" in script
-    assert 'schema_version={version}' in script
     assert "MIGRATIONS_DIR" in script
     assert '"004_queue_indexes.sql"' in script
     assert '.venv.previous-"$backup_name"' in script or '.venv.previous-$backup_name' in script

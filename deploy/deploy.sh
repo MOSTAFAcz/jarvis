@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-trap 'echo "deployment failed; service may be stopped; follow deploy/README.md rollback" >&2' ERR
+service_unit_changed=0
+service_unit_backup=""
+
+cleanup_on_error() {
+  echo "deployment failed; service may be stopped; follow deploy/README.md rollback" >&2
+  if [[ "$service_unit_changed" -eq 1 && -n "$service_unit_backup" ]]; then
+    ssh "$PI_HOST" "sudo cp '$service_unit_backup' /etc/systemd/system/${SERVICE}.service && sudo chmod 0644 /etc/systemd/system/${SERVICE}.service && sudo systemctl daemon-reload" >&2 || true
+  fi
+}
+
+trap cleanup_on_error ERR
 
 : "${PI_HOST:?Set PI_HOST to the Raspberry Pi SSH host}"
 : "${JARVIS_DEPLOY_CONFIRM:?Set JARVIS_DEPLOY_CONFIRM=DEPLOY to confirm deployment}"
@@ -28,6 +38,7 @@ BACKUP_ROOT=/var/backups/jarvis
 SERVICE=jarvis
 BACKUP_NAME="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_DIR="$BACKUP_ROOT/$BACKUP_NAME"
+service_unit_backup="/var/backups/jarvis/systemd-${SERVICE}-${BACKUP_NAME}.service.bak"
 
 ssh "$PI_HOST" sudo -n true
 
@@ -51,13 +62,41 @@ ssh "$PI_HOST" sudo install -d -o root -g root -m 0700 "$BACKUP_DIR"
 ssh "$PI_HOST" sudo -u jarvis test -r "$CONFIG_DIR/jarvis.env"
 ssh "$PI_HOST" sudo -u jarvis test -r "$CONFIG_DIR/config.toml"
 
+ssh "$PI_HOST" bash -s "$APP_DIR" "$DATA_DIR" <<'REMOTE'
+set -euo pipefail
+app_dir="$1"
+data_dir="$2"
+owner="$(stat -c '%U:%G' "$app_dir")"
+mode="$(stat -c '%a' "$app_dir")"
+if [[ "$owner" != "jarvis:jarvis" ]]; then
+  echo "expected $app_dir owned by jarvis:jarvis, found $owner" >&2
+  exit 1
+fi
+if [[ "$mode" != "750" ]]; then
+  echo "expected $app_dir mode 750, found $mode" >&2
+  exit 1
+fi
+owner="$(stat -c '%U:%G' "$data_dir")"
+mode="$(stat -c '%a' "$data_dir")"
+if [[ "$owner" != "jarvis:jarvis" ]]; then
+  echo "expected $data_dir owned by jarvis:jarvis, found $owner" >&2
+  exit 1
+fi
+if [[ "$mode" != "750" ]]; then
+  echo "expected $data_dir mode 750, found $mode" >&2
+  exit 1
+fi
+REMOTE
+
 ssh "$PI_HOST" sudo systemctl stop "$SERVICE" >/dev/null 2>&1 || true
 
-ssh "$PI_HOST" sudo bash -s "$BACKUP_DIR" <<'REMOTE'
+ssh "$PI_HOST" sudo bash -s "$BACKUP_DIR" "$SERVICE" "$service_unit_backup" <<'REMOTE'
 set -euo pipefail
 backup_dir="$1"
+service="$2"
+unit_backup="$3"
 paths=()
-for path in etc/jarvis var/lib/jarvis opt/jarvis etc/systemd/system/jarvis.service; do
+for path in etc/jarvis var/lib/jarvis opt/jarvis etc/systemd/system/"$service".service; do
   if [[ -e "/$path" ]]; then
     paths+=("$path")
   fi
@@ -69,6 +108,10 @@ fi
 tar -C / --exclude='opt/jarvis/.venv*' -czf "$backup_dir/predeploy.tar.gz" "${paths[@]}"
 sha256sum "$backup_dir/predeploy.tar.gz" > "$backup_dir/predeploy.tar.gz.sha256"
 sha256sum -c "$backup_dir/predeploy.tar.gz.sha256"
+if [[ -f "/etc/systemd/system/$service.service" ]]; then
+  cp "/etc/systemd/system/$service.service" "$unit_backup"
+  chmod 0644 "$unit_backup"
+fi
 REMOTE
 
 rsync -av --checksum --rsync-path='sudo -u jarvis rsync' \
@@ -147,9 +190,13 @@ fi
 mv .venv.next .venv
 REMOTE
 
+if ssh "$PI_HOST" test -f /etc/systemd/system/"$SERVICE".service; then
+  service_unit_changed=1
+fi
 ssh "$PI_HOST" sudo install -m 0644 "$APP_DIR/deploy/jarvis.service" "/etc/systemd/system/${SERVICE}.service"
 ssh "$PI_HOST" sudo systemctl daemon-reload
 ssh "$PI_HOST" sudo systemctl enable --now "$SERVICE"
+service_unit_changed=0
 
 ssh "$PI_HOST" sudo -u jarvis bash -s "$CONFIG_DIR" "$SERVICE" <<'REMOTE'
 set -euo pipefail
@@ -170,3 +217,4 @@ curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status"
 REMOTE
 
 echo "deployment complete; backup: $BACKUP_DIR"
+echo "service unit backup (if any existed): $service_unit_backup"
