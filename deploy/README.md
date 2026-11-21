@@ -55,7 +55,7 @@ Changes made (M6.1.9 hardening):
 - Rejects `master`, `main` and dirty working trees.
 - Uses `bash -s` heredocs for remote compound commands so `set -euo pipefail` and quoting are preserved.
 - Verifies Debian 13, aarch64, Python 3.13, `ensurepip`, the `jarvis` user and required remote tools.
-- Requires a working sudo path for the deploy operator on the Pi (see Sudo strategy below). Current documented Pi state has **no passwordless sudo**; deploy as written expects `sudo -n true` to succeed.
+- Requires a working sudo path for the deploy operator on the Pi (see Sudo strategy below). This script uses **interactive** `sudo` over SSH (no `sudo -n`); the operator runs it from a terminal and enters the Pi sudo password when prompted. **Never** put passwords in env vars, files, scripts, or logs.
 - Verifies readability of `/etc/jarvis/jarvis.env` and `/etc/jarvis/config.toml` by `jarvis`.
 - Accepts `/opt/jarvis` and `/var/lib/jarvis` ownership `jarvis:jarvis` with mode `750` **or** `755` (matches observed Pi baseline in M6.1.6) but documents preferred target state separately.
 - Stops the service, then **verifies** it is inactive (and in not-failed state). If still active or failed, deployment **aborts** before backup/migration. Best-effort check: warns/errors if DB files under `/var/lib/jarvis` appear held by other processes when `fuser` is available.
@@ -96,17 +96,19 @@ Recorded facts (authoritative for planning until re-checked on-device):
 
 **Not validated here:** live `pip --only-binary=:all:` install success for locked deps on Pi, full `deploy.sh` run, service behavior after swap on real hardware.
 
-## Sudo strategy (recommended)
+## Sudo strategy (interactive, secure)
 
-**Do not** enable unrestricted passwordless sudo and **do not** add broad wildcards.
+**Do not** enable unrestricted passwordless sudo and **do not** add broad wildcards. **Do not** pass passwords via env/args/files or use `sshpass`.
 
-Options (pick one with explicit approval):
+`deploy/deploy.sh` runs SSH with a TTY for privileged steps (`ssh -t`) so **you enter the sudo password in your terminal** when prompted. The script does **not** check `sudo -n` and does **not** store or log your password.
 
-1. **Operator-driven interactive deploy (recommended for now):** run the deploy from a machine that can SSH to the Pi and be present for prompts if a modified wrapper uses `sudo` interactively, OR split the run so privileged steps are performed by an operator in a controlled window while the `jarvis`-owned steps are done as before. The current `deploy.sh` assumes **non-interactive** `sudo -n true`; adapting it to interactive sudo is a script change that must be reviewed carefully (no secret leakage in logs).
-2. **Least-privilege sudoers (narrow, review required):** allow the `jarvis` user (or a dedicated deploy operator account) to run **only** the exact commands needed, e.g. `systemctl stop/start/enable/daemon-reload`, specific `install`, `mkdir`/`chown`/`chmod`/`mv`/`rm -rf` for the approved paths (`/opt/jarvis`, `/opt/jarvis.next-*`, `/opt/jarvis.prev-*`, `/etc/systemd/system/jarvis.service`, `/var/backups/jarvis/*`), and `sudo -u jarvis ...` is not needed if already running as jarvis — but the script currently uses `sudo` for many operations. A precise sudoers file must list full paths and arguments patterns where possible; this is **host configuration** and out of scope to apply remotely here.
-3. **Pre-stage privileged actions:** operator prepares directories/permissions/backups manually per documented runbook, then runs only the non-privileged parts — increases human error risk; not recommended as primary path.
+Options (explicit approval required before changing Pi):
 
-**Current limitation:** until a chosen strategy is implemented and validated on the Pi, **scripted M6 deployment is not ready** on the documented host (sudo blocker). M6.1.9 did not change sudoers or Pi access.
+1. **Interactive operator deploy (current design):** run from a terminal with SSH access to `PI_HOST`; answer sudo prompts when they appear. If your SSH session cannot allocate a TTY in your environment, you must run in an interactive shell (not a non-interactive CI runner).
+2. **Least-privilege sudoers (narrow, host config):** allow only the exact commands/paths needed (documented in repo history) — review carefully; out of scope to apply here.
+3. **Pre-stage privileged steps manually:** higher error risk; not recommended.
+
+**Limitation:** if the Pi requires a password and you cannot provide it interactively, the deploy fails closed. Removing `sudo -n` is necessary but not sufficient alone; privileged remote commands use `ssh -t` so the sudo prompt can be answered in the local TTY.
 
 ## Required secrets and GitHub App settings
 

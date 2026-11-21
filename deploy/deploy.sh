@@ -12,10 +12,10 @@ cleanup_on_error() {
   echo "deployment failed; service may be stopped; see deploy/README.md for rollback/recovery" >&2
   # Attempt unit restore if we had a previous unit and we installed a new one earlier in a risky way
   if [[ "$UNIT_BACKED_UP" -eq 1 && -n "$service_unit_backup" ]]; then
-    ssh "$PI_HOST" "sudo cp '$service_unit_backup' /etc/systemd/system/${SERVICE}.service 2>/dev/null && sudo chmod 0644 /etc/systemd/system/${SERVICE}.service && sudo systemctl daemon-reload 2>/dev/null" >&2 || true
+    ssh -t "$PI_HOST" "sudo cp '$service_unit_backup' /etc/systemd/system/${SERVICE}.service 2>/dev/null && sudo chmod 0644 /etc/systemd/system/${SERVICE}.service && sudo systemctl daemon-reload 2>/dev/null" >&2 || true
   fi
   if [[ -n "${PI_HOST:-}" && -n "${NEXT_RELEASE:-}" ]]; then
-    ssh "$PI_HOST" "sudo rm -rf '$NEXT_RELEASE' 2>/dev/null" >&2 || true
+    ssh -t "$PI_HOST" "sudo rm -rf '$NEXT_RELEASE' 2>/dev/null" >&2 || true
   fi
 }
 
@@ -39,6 +39,9 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+echo "Deploy target (local): branch=$branch commit=$(git rev-parse --short HEAD)"
+echo "Operator: you will be prompted for sudo password on the Pi when required (interactive terminal). Never enter passwords into files/logs."
+
 APP_DIR=/opt/jarvis
 DATA_DIR=/var/lib/jarvis
 CONFIG_DIR=/etc/jarvis
@@ -50,7 +53,7 @@ service_unit_backup="/var/backups/jarvis/systemd-${SERVICE}-${BACKUP_NAME}.servi
 NEXT_RELEASE="${APP_DIR}.next-${BACKUP_NAME}"
 PREV_RELEASE="${APP_DIR}.prev-${BACKUP_NAME}"
 
-ssh "$PI_HOST" sudo -n true
+# Interactive sudo: do not use sudo -n. First privileged SSH may prompt for password in this terminal.
 
 ssh "$PI_HOST" bash -s <<'REMOTE'
 set -euo pipefail
@@ -65,10 +68,10 @@ for tool in rsync tar curl; do
 done
 REMOTE
 
-ssh "$PI_HOST" sudo install -d -o jarvis -g jarvis -m 0750 "$APP_DIR" "$DATA_DIR"
-ssh "$PI_HOST" sudo install -d -o root -g jarvis -m 0750 "$CONFIG_DIR"
-ssh "$PI_HOST" sudo install -d -o root -g root -m 0700 "$BACKUP_ROOT"
-ssh "$PI_HOST" sudo install -d -o root -g root -m 0700 "$BACKUP_DIR"
+ssh -t "$PI_HOST" sudo install -d -o jarvis -g jarvis -m 0750 "$APP_DIR" "$DATA_DIR"
+ssh -t "$PI_HOST" sudo install -d -o root -g jarvis -m 0750 "$CONFIG_DIR"
+ssh -t "$PI_HOST" sudo install -d -o root -g root -m 0700 "$BACKUP_ROOT"
+ssh -t "$PI_HOST" sudo install -d -o root -g root -m 0700 "$BACKUP_DIR"
 ssh "$PI_HOST" sudo -u jarvis test -r "$CONFIG_DIR/jarvis.env"
 ssh "$PI_HOST" sudo -u jarvis test -r "$CONFIG_DIR/config.toml"
 
@@ -100,7 +103,7 @@ if [[ "$mode" != "750" && "$mode" != "755" ]]; then
 fi
 REMOTE
 
-ssh "$PI_HOST" "sudo systemctl stop '$SERVICE' >/dev/null 2>&1 || true"
+ssh -t "$PI_HOST" "sudo systemctl stop '$SERVICE' >/dev/null 2>&1 || true"
 ssh "$PI_HOST" bash -s "$SERVICE" "$DATA_DIR" <<'REMOTE'
 set -euo pipefail
 service="$1"
@@ -129,7 +132,7 @@ done
 REMOTE
 
 # Create backup of current state (includes opt/jarvis tree including .venv for consistent rollback)
-ssh "$PI_HOST" sudo bash -s "$BACKUP_DIR" "$SERVICE" "$service_unit_backup" "$APP_DIR" <<'REMOTE'
+ssh -t "$PI_HOST" sudo bash -s "$BACKUP_DIR" "$SERVICE" "$service_unit_backup" "$APP_DIR" <<'REMOTE'
 set -euo pipefail
 backup_dir="$1"
 service="$2"
@@ -159,10 +162,11 @@ if [[ -f "/etc/systemd/system/$service.service" ]]; then
 fi
 REMOTE
 
-# Stage new release
-ssh "$PI_HOST" "sudo rm -rf '$NEXT_RELEASE'; sudo install -d -o jarvis -g jarvis -m 0750 '$NEXT_RELEASE'"
+# Stage new release (upload unprivileged to temp, then promote with sudo)
+UPLOAD_DIR="${NEXT_RELEASE}.upload"
+ssh -t "$PI_HOST" "sudo rm -rf '$NEXT_RELEASE' '$UPLOAD_DIR'; mkdir -p '$UPLOAD_DIR'"
 
-rsync -av --checksum --rsync-path='sudo -u jarvis rsync' \
+rsync -av --checksum \
   --exclude '.git' \
   --exclude '.venv' \
   --exclude '.venv*' \
@@ -178,7 +182,9 @@ rsync -av --checksum --rsync-path='sudo -u jarvis rsync' \
   --exclude 'config/config.toml' \
   --exclude '*.pem' \
   --exclude '*.key' \
-  ./ "${PI_HOST}:${NEXT_RELEASE}/"
+  ./ "${PI_HOST}:${UPLOAD_DIR}/"
+
+ssh -t "$PI_HOST" "sudo install -d -o jarvis -g jarvis -m 0750 '$NEXT_RELEASE'; sudo rsync -a '$UPLOAD_DIR/' '$NEXT_RELEASE/'; sudo rm -rf '$UPLOAD_DIR'; sudo chown -R jarvis:jarvis '$NEXT_RELEASE'"
 
 ssh "$PI_HOST" sudo -u jarvis bash -s "$NEXT_RELEASE" <<'REMOTE'
 set -euo pipefail
@@ -230,7 +236,7 @@ PY
 REMOTE
 
 # Atomically swap: move current aside, move next into place
-ssh "$PI_HOST" sudo bash -s "$APP_DIR" "$PREV_RELEASE" "$NEXT_RELEASE" <<'REMOTE'
+ssh -t "$PI_HOST" sudo bash -s "$APP_DIR" "$PREV_RELEASE" "$NEXT_RELEASE" <<'REMOTE'
 set -euo pipefail
 app_dir="$1"
 prev="$2"
@@ -246,15 +252,12 @@ chown -R jarvis:jarvis "$app_dir"
 REMOTE
 
 UNIT_BACKED_UP=0
-if ssh "$PI_HOST" test -f "/etc/systemd/system/${SERVICE}.service.bak.deploycheck" 2>/dev/null; then
-  :
-fi
 if ssh "$PI_HOST" test -f /etc/systemd/system/"$SERVICE".service; then
   UNIT_BACKED_UP=1
 fi
-ssh "$PI_HOST" sudo install -m 0644 "$APP_DIR/deploy/jarvis.service" "/etc/systemd/system/${SERVICE}.service"
-ssh "$PI_HOST" sudo systemctl daemon-reload
-ssh "$PI_HOST" sudo systemctl enable --now "$SERVICE"
+ssh -t "$PI_HOST" sudo install -m 0644 "$APP_DIR/deploy/jarvis.service" "/etc/systemd/system/${SERVICE}.service"
+ssh -t "$PI_HOST" sudo systemctl daemon-reload
+ssh -t "$PI_HOST" sudo systemctl enable --now "$SERVICE"
 
 ssh "$PI_HOST" sudo -u jarvis bash -s "$CONFIG_DIR" "$SERVICE" <<'REMOTE'
 set -euo pipefail

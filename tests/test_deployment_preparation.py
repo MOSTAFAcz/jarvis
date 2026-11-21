@@ -21,7 +21,7 @@ def test_deploy_script_requires_confirmation_and_checks_target() -> None:
     assert '"master"' in script
     assert '"main"' in script
     assert "git status --porcelain" in script
-    assert "sudo -n true" in script
+    assert "sudo -n true" not in script
     assert "VERSION_ID" in script
     assert "dpkg --print-architecture" in script
     assert "sys.version_info[:2] == (3, 13)" in script
@@ -45,7 +45,7 @@ def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     assert "config/config.toml" in script
     assert "*.pem" in script
     assert "*.key" in script
-    assert "--rsync-path='sudo -u jarvis rsync'" in script
+    assert ".upload" in script
     assert "sudo -u jarvis bash -s" in script
     assert "python3 -m venv .venv" in script
     assert "--only-binary=:all:" in script

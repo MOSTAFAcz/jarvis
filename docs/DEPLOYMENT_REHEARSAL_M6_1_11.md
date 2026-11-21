@@ -44,8 +44,8 @@ Expected: `/opt/jarvis`, `/var/lib/jarvis` often `jarvis:jarvis 755` (script acc
 - `export PI_HOST=<pi-host>; export JARVIS_DEPLOY_CONFIRM=DEPLOY` **only immediately before** the deploy command (do not export earlier in shared shells).
 
 ## 4) Sudo approach (do not change Pi) — **[READ-ONLY guidance]**
-- `deploy.sh` runs `ssh "$PI_HOST" sudo -n true` early and will **fail** if passwordless sudo is unavailable. On hosts requiring a password, a non-interactive `sudo -n` cannot succeed; you must **not** add sudoers. Options (operator choice, no repo change): run deploy from an environment where an interactive sudo can be satisfied only if you restructure manually (not supported by current script) — **practically, rehearsal may be blocked** until an approved interactive workflow is defined. Document the blocker if hit; do not weaken security.
-- Preferred safe path: ensure an approved, minimal interactive procedure exists outside this script before attempting **[MUTATES PI]** steps.
+- `deploy.sh` uses **interactive** `sudo` over SSH (`ssh -t`) and does **not** use `sudo -n`. You will be prompted for the Pi sudo password in your terminal when needed. **Never** type passwords into files, env vars, logs, or chat. Do **not** add sudoers or passwordless rules.
+- If a prompt cannot be answered (no TTY / non-interactive shell), the deploy fails closed. Prefer running from an interactive terminal.
 
 ## 5) Deployment (explicit approval) — **[MUTATES PI]**
 From repo root (clean, correct SHA):
