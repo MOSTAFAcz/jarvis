@@ -36,16 +36,18 @@ def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     assert "predeploy.tar.gz" in script
     assert "predeploy.tar.gz.sha256" in script
     assert 'systemd-${SERVICE}-${BACKUP_NAME}.service.bak' in script
-    assert "service_unit_changed" in script
+    assert "UNIT_BACKED_UP" in script
+    assert "is-active" in script and "still active after stop request" in script
     assert "sha256sum -c" in script
-    assert script.index("sudo systemctl stop") < script.index("predeploy.tar.gz")
-    assert "--exclude='opt/jarvis/.venv*'" in script
+    assert script.index("systemctl stop") < script.index("predeploy.tar.gz")
+    assert ".venv" in script
+    assert "--exclude '.venv*'" in script or "--exclude='.venv*'" in script
     assert "config/config.toml" in script
     assert "*.pem" in script
     assert "*.key" in script
     assert "--rsync-path='sudo -u jarvis rsync'" in script
     assert "sudo -u jarvis bash -s" in script
-    assert "python3 -m venv .venv.next" in script
+    assert "python3 -m venv .venv" in script
     assert "--only-binary=:all:" in script
     assert "Database(get_settings().db_path)" in script
     assert "initialize()" in script
@@ -54,9 +56,10 @@ def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     assert "schema_phase" in script
     assert "MIGRATIONS_DIR" in script
     assert '"004_queue_indexes.sql"' in script
-    assert '.venv.previous-"$backup_name"' in script or '.venv.previous-$backup_name' in script
+    assert "NEXT_RELEASE" in script or "PREV_RELEASE" in script
     assert 'curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health"' in script
     assert 'curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status"' in script
+    assert "chmod 0600" in script
 
 
 def test_systemd_unit_uses_expected_paths_and_hardening() -> None:
