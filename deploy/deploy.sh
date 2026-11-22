@@ -9,17 +9,20 @@ PREV_RELEASE=""
 UNIT_BACKED_UP=0
 
 cleanup_on_error() {
-  echo "deployment failed; service may be stopped; see deploy/README.md for rollback/recovery" >&2
-  # Attempt unit restore if we had a previous unit and we installed a new one earlier in a risky way
-  if [[ "$UNIT_BACKED_UP" -eq 1 && -n "$service_unit_backup" ]]; then
+  local line="${1:-unknown}"
+  echo "deployment failed at line $line; service may be stopped; see deploy/README.md for rollback/recovery" >&2
+  if [[ "$UNIT_BACKED_UP" -eq 1 && -n "${service_unit_backup:-}" ]]; then
     ssh -t "$PI_HOST" "sudo cp '$service_unit_backup' /etc/systemd/system/${SERVICE}.service 2>/dev/null && sudo chmod 0644 /etc/systemd/system/${SERVICE}.service && sudo systemctl daemon-reload 2>/dev/null" >&2 || true
   fi
   if [[ -n "${PI_HOST:-}" && -n "${NEXT_RELEASE:-}" ]]; then
     ssh -t "$PI_HOST" "sudo rm -rf '$NEXT_RELEASE' 2>/dev/null" >&2 || true
   fi
+  if [[ -n "${UPLOAD_DIR:-}" && -n "${PI_HOST:-}" ]]; then
+    ssh -t "$PI_HOST" "sudo rm -rf '$UPLOAD_DIR' 2>/dev/null" >&2 || true
+  fi
 }
 
-trap cleanup_on_error ERR
+trap 'cleanup_on_error $LINENO' ERR
 
 : "${PI_HOST:?Set PI_HOST to the Raspberry Pi SSH host}"
 : "${JARVIS_DEPLOY_CONFIRM:?Set JARVIS_DEPLOY_CONFIRM=DEPLOY to confirm deployment}"
@@ -41,6 +44,12 @@ fi
 
 echo "Deploy target (local): branch=$branch commit=$(git rev-parse --short HEAD)"
 echo "Operator: you will be prompted for sudo password on the Pi when required (interactive terminal). Never enter passwords into files/logs."
+echo "Authenticating sudo on Pi (one prompt now if needed)..."
+if ! ssh -t "$PI_HOST" "sudo -v"; then
+  echo "ERROR: sudo authentication failed on $PI_HOST. Aborting (no changes made beyond possible prior state). Fix sudo access/password, then retry." >&2
+  exit 1
+fi
+echo "Sudo authenticated."
 
 APP_DIR=/opt/jarvis
 DATA_DIR=/var/lib/jarvis
@@ -52,8 +61,6 @@ BACKUP_DIR="$BACKUP_ROOT/$BACKUP_NAME"
 service_unit_backup="/var/backups/jarvis/systemd-${SERVICE}-${BACKUP_NAME}.service.bak"
 NEXT_RELEASE="${APP_DIR}.next-${BACKUP_NAME}"
 PREV_RELEASE="${APP_DIR}.prev-${BACKUP_NAME}"
-
-# Interactive sudo: do not use sudo -n. First privileged SSH may prompt for password in this terminal.
 
 ssh "$PI_HOST" bash -s <<'REMOTE'
 set -euo pipefail
