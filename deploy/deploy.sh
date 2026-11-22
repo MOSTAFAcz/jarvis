@@ -281,8 +281,16 @@ systemctl is-active "$service"
 set -a
 . "$config_dir/jarvis.env"
 set +a
-curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health"
-curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status"
+for _ in {1..30}; do
+  if curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health" >/dev/null && curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status" >/dev/null; then
+    curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health"
+    curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status"
+    exit 0
+  fi
+  sleep 1
+done
+echo "health/status checks failed after retries on http://127.0.0.1:${JARVIS_PORT:-8000}" >&2
+exit 1
 REMOTE
 
 echo "deployment complete; backup: $BACKUP_DIR"
