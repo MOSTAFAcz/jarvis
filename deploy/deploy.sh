@@ -66,7 +66,8 @@ ssh "$PI_HOST" bash -s <<'REMOTE'
 set -euo pipefail
 . /etc/os-release
 [[ "$VERSION_ID" == "13" ]]
-[[ "$(dpkg --print-architecture)" == "arm64" ]]
+arch="$(uname -m)"
+[[ "$arch" == "aarch64" || "$arch" == "arm64" ]]
 python3 -c 'import sys; assert sys.version_info[:2] == (3, 13)'
 python3 -c 'import ensurepip'
 id jarvis >/dev/null

@@ -23,7 +23,7 @@ def test_deploy_script_requires_confirmation_and_checks_target() -> None:
     assert "git status --porcelain" in script
     assert "sudo -n true" not in script
     assert "VERSION_ID" in script
-    assert "dpkg --print-architecture" in script
+    assert 'arch="$(uname -m)"' in script or "uname -m" in script
     assert "sys.version_info[:2] == (3, 13)" in script
     assert "import ensurepip" in script
     assert "id jarvis" in script
