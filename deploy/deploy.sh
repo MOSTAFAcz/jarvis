@@ -199,7 +199,7 @@ set -euo pipefail
 app_dir="$1"
 cd "$app_dir"
 python3 -m venv .venv
-.venv/bin/pip install --no-cache-dir --only-binary=:all: -r requirements.lock.txt
+.venv/bin/pip install --no-cache-dir --prefer-binary -r requirements.lock.txt
 .venv/bin/pip install --no-deps .
 .venv/bin/python -c 'import jarvis.main'
 REMOTE

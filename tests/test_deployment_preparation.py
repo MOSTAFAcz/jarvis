@@ -48,7 +48,7 @@ def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     assert ".upload" in script
     assert "sudo -u jarvis bash -s" in script
     assert "python3 -m venv .venv" in script
-    assert "--only-binary=:all:" in script
+    assert "--prefer-binary" in script
     assert "Database(get_settings().db_path)" in script
     assert "initialize()" in script
     assert "current_version(connection)" in script
