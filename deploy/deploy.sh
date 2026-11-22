@@ -172,7 +172,7 @@ REMOTE
 
 # Stage new release (upload unprivileged to temp, then promote with sudo)
 UPLOAD_DIR="${NEXT_RELEASE}.upload"
-ssh -t "$PI_HOST" "sudo rm -rf '$NEXT_RELEASE' '$UPLOAD_DIR'; mkdir -p '$UPLOAD_DIR'"
+ssh -t "$PI_HOST" "sudo rm -rf '$NEXT_RELEASE' '$UPLOAD_DIR'; sudo mkdir -p '$UPLOAD_DIR'; sudo chown jarvis:jarvis '$UPLOAD_DIR'"
 
 rsync -av --checksum \
   --exclude '.git' \
