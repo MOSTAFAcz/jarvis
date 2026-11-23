@@ -1,0 +1,388 @@
+# M6.1 Production Preparation
+
+This directory contains deployment templates only. M6.1 did not contact, inspect or modify the Raspberry Pi and did not configure real GitHub credentials.
+
+## Scope and assumptions
+
+- Target: Raspberry Pi 5, Raspberry Pi OS Lite 64-bit based on Debian 13 `trixie`, `arm64`/aarch64.
+- Python: system Python 3.13 from Debian 13, used only through a project virtual environment.
+- Application user/group: `jarvis`.
+- Application directory: `/opt/jarvis`.
+- Data directory: `/var/lib/jarvis`.
+- Configuration and environment: `/etc/jarvis`.
+- Service: `jarvis.service`.
+- Bind address: `127.0.0.1` only. There is no supported public webhook exposure path yet.
+- GitHub remains disabled until an operator explicitly enables it after the prerequisites below are satisfied.
+
+## Compatibility verification
+
+- Debian 13 ships Python 3.13 and officially supports the `arm64` architecture.
+- Current 64-bit Raspberry Pi OS images are based on Debian 13 `trixie`.
+- Debian 13 marks the system Python as externally managed, so installation into a virtual environment is required; the deployment script does this.
+- `pyproject.toml` requires Python `>=3.11`, so Python 3.13 is within the supported range.
+- All locked runtime dependencies were checked with `pip download --only-binary=:all: --python-version 3.13 --implementation cp --abi cp313` for aarch64 platform tags:
+  - `cffi==2.1.1`: `cp313-cp313-manylinux2014_aarch64`
+  - `cryptography==50.0.2`: `cp311-abi3-manylinux2014_aarch64`
+  - `psutil==6.1.1`: `cp36-abi3-manylinux_2_17_aarch64`
+  - `pydantic_core==2.50.4`: `cp313-cp313-manylinux2014_aarch64`
+  - remaining locked packages provide `py3-none-any` wheels
+- No runtime dependency requires compilation on aarch64 with Python 3.13.
+- SQLite is provided by the Python standard library and needs no separate apt package.
+- `systemd` in Debian 13 supports the resource and filesystem hardening directives used by `jarvis.service`.
+- Do not place large or persistent service files in `/tmp`; the configured database and backups live under `/var/lib/jarvis` and `/var/backups/jarvis`.
+
+Compatibility has been verified from package metadata and offline wheel resolution only. It has not yet been verified on the actual Raspberry Pi.
+
+## Deployment script audit
+
+Findings from the previous `deploy/deploy.sh`:
+
+- Critical: `rsync --delete` could remove local-only files under `/opt/jarvis`.
+- High: deployment proceeded without a backup or migration verification.
+- High: service restart happened before schema validation.
+- Medium: no confirmation guard, so an accidental invocation could target production.
+- Medium: no branch or working-tree checks.
+- Medium: no target OS, architecture, Python or service-account validation.
+- Medium: dependencies were installed into the live virtual environment, leaving no safe rollback venv.
+- Medium: source builds were allowed if a wheel was unavailable.
+- Low: `/etc/jarvis` was referenced by the service but not prepared consistently.
+- Low: no explicit exclusion of `config.toml`, PEM files or key files from rsync.
+
+Changes made (M6.1.9 hardening):
+
+- Removed `rsync --delete`.
+- Added `JARVIS_DEPLOY_CONFIRM=DEPLOY` guard.
+- Rejects `master`, `main` and dirty working trees.
+- Uses `bash -s` heredocs for remote compound commands so `set -euo pipefail` and quoting are preserved.
+- Verifies Debian 13, aarch64, Python 3.13, `ensurepip`, the `jarvis` user and required remote tools.
+- Requires a working sudo path for the deploy operator on the Pi (see Sudo strategy below). This script uses **interactive** `sudo` over SSH (no `sudo -n`); the operator runs it from a terminal and enters the Pi sudo password when prompted. **Never** put passwords in env vars, files, scripts, or logs.
+- Verifies readability of `/etc/jarvis/jarvis.env` and `/etc/jarvis/config.toml` by `jarvis`.
+- Accepts `/opt/jarvis` and `/var/lib/jarvis` ownership `jarvis:jarvis` with mode `750` **or** `755` (matches observed Pi baseline in M6.1.6) but documents preferred target state separately.
+- Stops the service, then **verifies** it is inactive (and in not-failed state). If still active or failed, deployment **aborts** before backup/migration. Best-effort check: warns/errors if DB files under `/var/lib/jarvis` appear held by other processes when `fuser` is available.
+- Creates a timestamped backup (dir `0700`, files `0600`) including the full `/opt/jarvis` tree (including `.venv`) plus `/etc/jarvis`, `/var/lib/jarvis`, and the systemd unit when present; writes/verifies `predeploy.tar.gz.sha256` (fails if mismatch). Backup may contain secrets in `etc/jarvis` (e.g. `jarvis.env`, configs); store/copy off-Pi securely.
+- Stages a new release in `/opt/jarvis.next-<timestamp>`, installs deps with `--only-binary=:all:`, verifies import, runs migration/validation against the live DB using that staged environment (**DB may be migrated at this point**), then swaps `/opt/jarvis` with a preserved `/opt/jarvis.prev-<timestamp>` (non-atomic across power loss).
+- Installs the unit from the promoted release, enables/starts the service, verifies `systemctl is-active`, `/health`, `/status`.
+- On failure, attempts best-effort unit restore (if a unit backup existed) and removes staging dir when possible; leaves service stopped with guidance to follow rollback.
+
+## Raspberry Pi host compatibility (from M6.1.6 read-only inspection; not re-validated here)
+
+Recorded facts (authoritative for planning until re-checked on-device):
+
+| Item | Observed (M6.1.6) |
+|---|---|
+| OS | Raspberry Pi OS / Debian 13.6 Trixie (`aarch64`) |
+| Python | 3.13.5 (`/usr/bin/python3`) |
+| `/opt/jarvis` | `jarvis:jarvis`, mode **755** (script preflight accepts **750 or 755**) |
+| `/var/lib/jarvis` | `jarvis:jarvis`, mode **755** (script preflight accepts **750 or 755**) |
+| `/etc/jarvis` | `root:jarvis`, mode **750** (directory listing observed) |
+| `/etc/systemd/system/jarvis.service` (live) | `root:root`, mode **644** (template is deployed by script as `0644`) |
+| `sudo -n true` | **Fails** (password required) on that host at inspection time |
+| `sqlite3` CLI | Absent; Python `sqlite3` works |
+
+**Compatibility matrix (current state vs deploy script expectations):**
+
+| Check | Script expects | Observed Pi | Status |
+|---|---|---|---|
+| Debian 13 / Trixie | Yes | Yes (13.6) | OK |
+| aarch64 | Yes | Yes | OK |
+| Python 3.13 + ensurepip | Yes | 3.13.5 present | OK (verify at deploy time) |
+| `jarvis` user/group | present | present | OK |
+| tools rsync/tar/curl | present | present | OK |
+| passwordless sudo (`sudo -n true`) | required | not available | **Blocker for scripted non-interactive run** |
+| `/opt/jarvis` owner/mode | jarvis:jarvis 750 | jarvis:jarvis **755** | **Accepted by updated script (750 or 755)**; prefer tightening later with approval |
+| `/var/lib/jarvis` owner/mode | jarvis:jarvis 750 | jarvis:jarvis **755** | **Accepted by updated script (750 or 755)** |
+| `/etc/jarvis` readable by `jarvis` for env/config files | required | env/config files observed `jarvis`-readable per notes | Must verify modes (e.g. `0640`) at deploy time |
+| systemd unit overwrite | installs template `0644` | live was `644 root:root` (observed) | Script will replace with template; backup taken |
+
+**Not validated here:** live `pip --only-binary=:all:` install success for locked deps on Pi, full `deploy.sh` run, service behavior after swap on real hardware.
+
+## Sudo strategy (interactive, secure)
+
+**Do not** enable unrestricted passwordless sudo and **do not** add broad wildcards. **Do not** pass passwords via env/args/files or use `sshpass`.
+
+`deploy/deploy.sh` runs SSH with a TTY for privileged steps (`ssh -t`) so **you enter the sudo password in your terminal** when prompted. The script does **not** check `sudo -n` and does **not** store or log your password.
+
+Options (explicit approval required before changing Pi):
+
+1. **Interactive operator deploy (current design):** run from a terminal with SSH access to `PI_HOST`; answer sudo prompts when they appear. If your SSH session cannot allocate a TTY in your environment, you must run in an interactive shell (not a non-interactive CI runner).
+2. **Least-privilege sudoers (narrow, host config):** allow only the exact commands/paths needed (documented in repo history) — review carefully; out of scope to apply here.
+3. **Pre-stage privileged steps manually:** higher error risk; not recommended.
+
+**Limitation:** if the Pi requires a password and you cannot provide it interactively, the deploy fails closed. Removing `sudo -n` is necessary but not sufficient alone; privileged remote commands use `ssh -t` so the sudo prompt can be answered in the local TTY.
+
+## Required secrets and GitHub App settings
+
+No real values are stored in this repository. The operator must provision these outside Git.
+
+Runtime environment secrets and sensitive settings in `/etc/jarvis/jarvis.env`:
+
+| Name | Type | Requirement |
+|---|---|---|
+| `JARVIS_GITHUB_WEBHOOK_SECRET` | secret | High-entropy webhook secret used to verify `X-Hub-Signature-256`; must exactly match the GitHub App webhook secret. |
+| `JARVIS_GITHUB_PRIVATE_KEY_PATH` | sensitive path | Absolute path to the GitHub App RSA private key PEM, owned by `jarvis`, mode `0600`. The key content must never be placed in the environment file or repository. |
+| `JARVIS_GITHUB_APP_ID` | sensitive identifier | Numeric GitHub App ID. Keep in the protected environment file even though it is not itself a bearer secret. |
+| `JARVIS_GITHUB_INSTALLATION_ID` | sensitive identifier | Numeric installation ID for the selected repository installation. |
+
+GitHub App settings eventually required:
+
+- App authentication: RSA private key; JWT algorithm `RS256`.
+- Webhook secret: same value as `JARVIS_GITHUB_WEBHOOK_SECRET`.
+- Webhook events: `issues`, `pull_request`, `issue_comment`, `workflow_run`, `push`.
+- Webhook payload format: JSON.
+- Webhook URL: deferred until an explicit exposure plan is approved; the application only binds to `127.0.0.1`.
+- Repository access: only explicitly selected repositories.
+- Permissions, all read-only:
+  - Metadata: read-only
+  - Contents: read-only, for commit context
+  - Issues: read-only
+  - Pull requests: read-only
+  - Actions: read-only, for workflow run context
+- No write permissions are required or requested.
+- API base URL remains `https://api.github.com`; `JARVIS_GITHUB_ALLOWED_API_ORIGINS` must include its origin explicitly.
+- Installation token requests use the App JWT against the installation token endpoint only.
+- Rotation plan: webhook secret and App private key must be rotatable by operator-controlled files/environment without repository changes.
+
+Required non-secret environment values in the example file:
+
+- `JARVIS_CONFIG=/etc/jarvis/config.toml`
+- `JARVIS_HOST=127.0.0.1`
+- `JARVIS_PORT=8000`
+- `JARVIS_LOG_LEVEL=INFO`
+- `JARVIS_DB_PATH=/var/lib/jarvis/jarvis.db`
+- `JARVIS_GITHUB_ENABLED=false` until explicitly approved
+- `JARVIS_GITHUB_WORKER_ENABLED=false` until explicitly approved
+- `PYTHONDONTWRITEBYTECODE=1`
+
+File permissions:
+
+- `/etc/jarvis/jarvis.env`: owner `root:jarvis`, mode `0640` or stricter.
+- `/etc/jarvis/config.toml`: owner `root:jarvis`, mode `0640` or stricter.
+- GitHub private key: owner `jarvis:jarvis`, mode `0600`.
+- `/var/lib/jarvis`: owner `jarvis:jarvis`, mode `0750`.
+- `/var/backups/jarvis`: owner `root:root`, mode `0700`. Includes `predeploy.tar.gz` (mode `0600`), its checksum `predeploy.tar.gz.sha256` (mode `0600`) and a backup copy of `/etc/systemd/system/jarvis.service` (mode `0600`) when it previously existed.
+
+## Pre-deployment backup
+
+Before running `deploy/deploy.sh`:
+
+1. Confirm the maintenance window and record the exact local commit to be deployed.
+2. Take a full disk or image backup outside the Pi if an OS-level change is involved.
+3. The script stops the service then **verifies** `systemctl is-active` is false and service not in failed state; aborts if still active/failed. It best-effort checks DB files (`/var/lib/jarvis/jarvis.db*`) with `fuser` if present.
+4. The script writes and verifies (under `/var/backups/jarvis/<timestamp>/`, dir `0700`, files `0600`):
+   - `predeploy.tar.gz` (contains current `/opt/jarvis` tree including `.venv`, plus `/etc/jarvis`, `/var/lib/jarvis`, and the unit file if present)
+   - `predeploy.tar.gz.sha256`
+   - `systemd-jarvis-<timestamp>.service.bak` when a previous unit file existed
+5. Confirm the checksum on the Pi:
+   - `sudo sha256sum -c /var/backups/jarvis/<timestamp>/predeploy.tar.gz.sha256`
+6. Copy the backup archive and checksum off the Pi to independent storage (treat as sensitive).
+7. Record: `systemctl is-active jarvis`, DB checksums (e.g. `sha256sum /var/lib/jarvis/jarvis.db*` if present), `curl -fsS http://127.0.0.1:8000/status`.
+
+`deploy/deploy.sh` keeps `root` `ReadWritePaths` at `/var/lib/jarvis` only. If the DB path moves, review the unit.
+
+Example manual backup (emergency):
+
+```bash
+sudo systemctl stop jarvis
+sudo install -d -o root -g root -m 0700 /var/backups/jarvis/manual
+sudo tar -C / -czf \
+  /var/backups/jarvis/manual/predeploy.tar.gz \
+  opt/jarvis etc/jarvis var/lib/jarvis etc/systemd/system/jarvis.service
+sudo sha256sum /var/backups/jarvis/manual/predeploy.tar.gz \
+  > /var/backups/jarvis/manual/predeploy.tar.gz.sha256
+sudo sha256sum -c /var/backups/jarvis/manual/predeploy.tar.gz.sha256
+```
+
+## Deployment and migration
+
+Deployment command template, to be run only after explicit approval:
+
+```bash
+PI_HOST=<operator-provided-host> JARVIS_DEPLOY_CONFIRM=DEPLOY ./deploy/deploy.sh
+```
+
+### Supported Phase 1 → Phase 2 upgrade path (M6.1.8 validated)
+
+This is the only upgrade path described here for moving the observed production-era Phase 1 database to the Phase 2 schema.
+
+**Exact legacy starting state (observed on Pi backup `/home/jarvis/backups/jarvis-m6/20261119T184727Z/jarvis.db.backup`, verified locally):**
+
+- SQLite file present at the configured `JARVIS_DB_PATH` (production example: `/var/lib/jarvis/jarvis.db`).
+- `PRAGMA integrity_check` = `ok`.
+- `PRAGMA user_version` = `1` (recorded from that backup; operators must still record the actual `user_version` before deploy).
+- `PRAGMA journal_mode` is typically `wal` after normal app behavior; migration runs under the application’s connection settings.
+- Tables (non-SQLite internal): only `app_meta`.
+- `app_meta` contents include at least: `initialized_by='jarvis-phase-1'`. No `schema_phase` key is required to exist before upgrade.
+- No Phase 2 tables/indexes exist yet (`github_events`, `github_jobs`, `github_audit`, and Phase 2 indexes are absent).
+
+**How upgrade is performed (authoritative behavior):**
+
+- The application uses `Database.initialize()` / `jarvis.database.migrator.migrate()` which applies SQL migration files in order by numeric prefix when `target > PRAGMA user_version`. Migration files are applied in transactions per file: on success the file’s changes are committed and `PRAGMA user_version` is advanced to that target; on failure the transaction is rolled back and the error is raised (earlier successfully committed migration files remain applied).
+- Migrations in this branch: `001_init.sql` (user_version becomes 1 after apply by migrator), `002_github.sql` (creates GitHub tables/indexes, sets `app_meta.schema_phase='2'`), `003_queue_lease.sql` (adds lease columns/indexes, sets `schema_phase='3'`), `004_queue_indexes.sql` (adds indexes, sets `schema_phase='4'`).
+- `deploy/deploy.sh` stops the service, creates a timestamped backup (including the DB) **before** running the migration validation step, then runs a validation using the new code environment (`.venv.next`) that calls `Database.initialize()` against the live DB and asserts the final state below. **This means the live database may be migrated to Phase 2 during that validation step, before the new application virtualenv is promoted and before the new `jarvis.service` unit is installed/enabled in the final swap sequence.** If a later deployment step fails after migration has succeeded, the on-disk DB can already be at Phase 2 schema while the running/installed application code is still the old version — that is an unsupported mixed state.
+
+**Final expected schema state after a successful upgrade:**
+
+- `PRAGMA user_version` = `4`.
+- `PRAGMA integrity_check` = `ok`.
+- `app_meta` contains `schema_phase='4'` (and preserves pre-existing keys such as `initialized_by='jarvis-phase-1'`).
+- All four migration files `001_init.sql`, `002_github.sql`, `003_queue_lease.sql`, `004_queue_indexes.sql` are present in the installed package’s migrations directory.
+- Phase 2 tables exist: `app_meta`, `github_events`, `github_jobs`, `github_audit` (plus SQLite internal objects as normal).
+
+**Recovery implications if migration succeeds but a later deployment step fails:**
+
+- Treat the automatic pre-deploy backup (taken at stop, before migration/rsync/deploy steps that change the deployed app) as the primary restore point for **full rollback** to the pre-Phase-2 state: restoring that backup’s `var/lib/jarvis` (DB) together with matching `opt/jarvis` application files and `/etc/jarvis`/unit state as described in Rollback returns you to a coherent Phase 1 system only if you restore that consistent snapshot set.
+- **Restoring only old application code is insufficient after a successful schema upgrade.** The migrated SQLite database (user_version 4, Phase 2 tables/columns, `schema_phase='4'`) is not compatible with the old Phase 1 application code. Starting old code against a Phase 2-migrated DB can cause startup failures, runtime errors, or data corruption risks; always restore DB and application code (and config/unit as appropriate) together to a known-matching pair.
+- If you must recover after partial deployment: follow the Rollback section carefully. Prefer restoring from the timestamped backup taken by `deploy.sh` for the same deployment attempt when the DB was included in that backup **at the pre-migration snapshot time** (the script backs up before running the migration validation that calls `initialize()`). Confirm checksums before restore.
+
+Manual migration check (reference):
+
+```bash
+sudo systemctl stop jarvis
+sudo -u jarvis bash -s <<'REMOTE'
+set -euo pipefail
+set -a
+. /etc/jarvis/jarvis.env
+set +a
+cd /opt/jarvis
+.venv/bin/python - <<'PY'
+from jarvis.core.config import get_settings
+from jarvis.database.database import MIGRATIONS_DIR, Database
+from jarvis.database.migrator import current_version
+
+database = Database(get_settings().db_path)
+database.initialize()
+connection = database.connect()
+version = current_version(connection)
+integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
+phase_row = connection.execute(
+    "SELECT value FROM app_meta WHERE key = 'schema_phase'"
+).fetchone()
+phase = None if phase_row is None else str(phase_row[0])
+migrations = {path.name for path in MIGRATIONS_DIR.glob("*.sql")}
+expected = {
+    "001_init.sql",
+    "002_github.sql",
+    "003_queue_lease.sql",
+    "004_queue_indexes.sql",
+}
+assert version == 4
+assert integrity == "ok"
+assert phase == "4"
+assert expected <= migrations
+print(f"schema_version={version} integrity={integrity} schema_phase={phase}")
+connection.close()
+PY
+REMOTE
+```
+
+Expected result:
+
+- `schema_version=4 integrity=ok schema_phase=4`
+- all four migration files present in the installed package's migrations directory
+
+## Rollback and recovery (M6.1.10)
+
+Use rollback only after stopping the service (`sudo systemctl stop jarvis`).
+
+**Preferred (authoritative):** restore the full backup tar from the deployment attempt (`/var/backups/jarvis/<timestamp>/predeploy.tar.gz`) containing pre-deploy `/opt/jarvis` (incl. `.venv`), `/etc/jarvis`, `/var/lib/jarvis`, and unit snapshot captured by `deploy/deploy.sh`:
+
+```bash
+sudo systemctl stop jarvis
+sudo sha256sum -c /var/backups/jarvis/<timestamp>/predeploy.tar.gz.sha256
+sudo tar -C / -xzf /var/backups/jarvis/<timestamp>/predeploy.tar.gz
+sudo chown -R jarvis:jarvis /opt/jarvis
+sudo systemctl daemon-reload
+sudo systemctl start jarvis
+```
+
+If the DB was migrated to v4 during a failed deploy (validation ran) but you restore an older app tree from backup, **do not run old code against a migrated DB**. Restore the matching backup set (tar includes DB snapshot taken before migration step in practice only if backup happened first; script backs up then migrates). Treat any post-migration failure as high risk: prefer restoring the full backup tar from the same timestamp and verify `PRAGMA integrity_check`, schema version, and that the restored app matches that DB state.
+
+**Interrupted deployment (manual recovery):**
+- Inspect: `/opt/jarvis.next-*` (partial staging), `/opt/jarvis.prev-*`, current `/opt/jarvis`, and latest `/var/backups/jarvis/<timestamp>/`.
+- If `/opt/jarvis` is missing/corrupt and backup tar exists, restore tar (above). If only staging remains and backup is intact, remove staging (`sudo rm -rf /opt/jarvis.next-*`) and redeploy from a clean tree.
+- Always verify `systemctl is-active jarvis` (expect inactive after manual stop) before recovery steps; after recovery verify `/health`, `/status`, and DB integrity.
+
+If the systemd unit was replaced and a unit backup exists (`systemd-jarvis-<timestamp>.service.bak`):
+
+```bash
+sudo cp /var/backups/jarvis/systemd-jarvis-<timestamp>.service.bak /etc/systemd/system/jarvis.service
+sudo chmod 0644 /etc/systemd/system/jarvis.service
+sudo systemctl daemon-reload
+```
+
+After rollback, verify `systemctl is-active jarvis`, `/health`, `/status`, and DB consistency with restored code.
+
+## M6.1.9 notes (this change set)
+
+- `deploy/deploy.sh` stages releases under `/opt/jarvis.next-<timestamp>` and promotes by swapping to `/opt/jarvis`, keeping the previous tree at `/opt/jarvis.prev-<timestamp>` for operator reference (backup tar remains authoritative).
+- Ownership/mode preflight accepts `755` in addition to `750` for `/opt/jarvis` and `/var/lib/jarvis` to match observed Pi baselines; tightening remains a separate approved hardening step.
+- Full end-to-end remote deploy remains **not executed here** (no Pi/SSH). Mocked/local simulation coverage is documented below; see `docs/DEPLOYMENT_REHEARSAL_M6_1_11.md` for a Pi rehearsal checklist (read-only vs mutating steps).
+
+## Deployment failure simulation (local, mocked)
+
+See `tests/test_deployment_failure_simulation*.py` and `tests/test_deployment_preparation.py`. These validate preflight guards, tar/backup safety patterns, SQLite backup/restore behavior, and script string contracts (no real `ssh`/`systemctl` on Pi). **Pi hardware validation is still required.**
+
+## Post-deployment verification and stability test plan
+
+Immediate verification, within 15 minutes:
+
+1. Confirm service is active and has not restarted unexpectedly:
+   - `systemctl status jarvis --no-pager`
+   - `systemctl show jarvis -p NRestarts -p ActiveEnterTimestamp`
+2. Check health and readiness from loopback:
+   - `/health` returns HTTP 200
+   - `/status` returns HTTP 200 with healthy database state
+3. Check GitHub status without enabling GitHub traffic:
+   - `/github/admin/status` returns HTTP 200
+   - GitHub enabled is `false` for the initial deployment
+4. Verify database:
+   - version 4
+   - `PRAGMA integrity_check` returns `ok`
+   - no unexpected growth in jobs or audit tables
+5. Verify file permissions and ownership.
+6. Review recent logs for errors, stack traces and redaction failures.
+
+Four-hour stability window:
+
+- No service restarts.
+- No repeated SQLite lock or database initialization errors.
+- CPU and RAM remain within `MemoryMax=2G` and `CPUQuota=100%`.
+- Disk usage has enough headroom for database and backup growth.
+- `/status` remains healthy.
+- Admin metrics show no unexpected queued/running/dead jobs.
+- Logs remain redacted.
+
+Twenty-four-hour soak:
+
+- Repeat health, status and admin checks at regular operator-defined intervals.
+- Record uptime, restart count, CPU/RAM/disk and database file size.
+- Confirm no unexpected GitHub API calls if GitHub remains disabled.
+- Confirm no unauthorized local admin accesses in logs.
+- Reboot once and verify `jarvis.service` starts automatically and health returns.
+
+GitHub enablement test, only after exposure and credentials are approved:
+
+- Do not use production repositories for the first enablement test.
+- Use one dedicated test repository and signed test deliveries.
+- Verify accepted delivery, queued/done job, audit trail, derived metrics and duplicate handling.
+- Verify invalid signatures, oversized bodies, malformed JSON and unknown events are rejected.
+- Verify no tokens, JWTs, private keys or payload bodies appear in logs or admin responses.
+
+Exit criteria:
+
+- All immediate checks pass.
+- Four-hour and 24-hour stability checks show no unexplained restarts, errors or resource growth.
+- Backup restore or rollback procedure has been reviewed by the operator.
+- GitHub enablement test passes before using any real repository.
+
+## Remaining blockers before M6.2
+
+- Explicit user approval to start M6.2.
+- On-device confirmation of OS release, architecture and Python version.
+- Operator-provisioned service user, `/etc/jarvis` files and private key with correct ownership and permissions.
+- Approved webhook exposure plan; the current application is loopback-only.
+- Real secrets and GitHub App settings provisioned outside the repository by the operator.
+- Independent backup copied off the Pi and checksum verified.
+- Operator review and acceptance of the corrected deployment script after the final safety findings.
+- Operator acceptance of this deployment, verification and rollback plan.
+- No permission to perform any of those actions was granted during M6.1.

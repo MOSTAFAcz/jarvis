@@ -19,6 +19,33 @@ def test_configure_logging_writes_message() -> None:
     assert logger.level == logging.DEBUG
 
 
+def test_log_messages_are_redacted() -> None:
+    stream = io.StringIO()
+    logger = configure_logging(Settings(log_level="DEBUG"), stream=stream)
+    token = "ghs_" + "abcdefghijklmnopqrstuvwxyz"
+
+    logger.debug("event=test token=%s", token)
+
+    output = stream.getvalue()
+    assert token not in output
+    assert "[redacted]" in output
+
+
+def test_exception_tracebacks_are_redacted() -> None:
+    stream = io.StringIO()
+    logger = configure_logging(Settings(log_level="DEBUG"), stream=stream)
+    token = "ghs_" + "abcdefghijklmnopqrstuvwxyz"
+
+    try:
+        raise RuntimeError(f"token={token}")
+    except RuntimeError:
+        logger.exception("event=test_failure")
+
+    output = stream.getvalue()
+    assert token not in output
+    assert "[redacted]" in output
+
+
 def test_invalid_level_rejected() -> None:
     with pytest.raises(ValueError, match="invalid log level"):
         configure_logging(Settings(log_level="NONSENSE"))
