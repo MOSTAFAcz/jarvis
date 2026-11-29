@@ -30,7 +30,7 @@ def test_app_health_status_after_legacy_upgrade(tmp_path: Path) -> None:
     # ensure migrated
     con = db.connect()
     try:
-        assert int(con.execute("PRAGMA user_version").fetchone()[0]) == 4
+        assert int(con.execute("PRAGMA user_version").fetchone()[0]) == 7
     finally:
         con.close()
 

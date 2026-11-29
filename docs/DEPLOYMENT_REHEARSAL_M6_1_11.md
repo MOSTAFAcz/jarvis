@@ -50,9 +50,9 @@ Expected: `/opt/jarvis`, `/var/lib/jarvis` often `jarvis:jarvis 755` (script acc
 ## 5) Deployment (explicit approval) — **[MUTATES PI]**
 From repo root (clean, correct SHA):
 ```bash
-PI_HOST=<pi-host> JARVIS_DEPLOY_CONFIRM=DEPLOY ./deploy/deploy.sh
+PI_HOST=<pi-host> JARVIS_DEPLOY_CONFIRM=DEPLOY JARVIS_DISCORD_START=false ./deploy/deploy.sh
 ```
-Script behavior (current): stops service, **verifies inactive and not failed**; best-effort `fuser` on `jarvis.db*` if present (aborts if held). Backs up to `/var/backups/jarvis/<UTC timestamp>/` with `predeploy.tar.gz` (0600), `predeploy.tar.gz.sha256` (0600), optional unit backup `systemd-jarvis-<ts>.service.bak` (0600). Stages to `/opt/jarvis.next-<ts>`, installs deps (`--only-binary=:all:`), runs migration/validation against live DB via staged venv (**DB may be migrated to v4 during this step**), swaps to `/opt/jarvis` (prev at `/opt/jarvis.prev-<ts>`), installs unit, enables/starts, checks `systemctl is-active`, `http://127.0.0.1:<port>/health`, `/status`.
+Script behavior (current): stops `jarvis.service` and any installed `jarvis-discord.service`, **verifies inactive and not failed**; best-effort `fuser` on `jarvis.db*` if present (aborts if held). Backs up to `/var/backups/jarvis/<UTC timestamp>/` with `predeploy.tar.gz` (0600), `predeploy.tar.gz.sha256` (0600), optional unit backups for both services (0600). Stages to `/opt/jarvis.next-<ts>`, installs deps (`--only-binary=:all:`), runs migration/validation against live DB via staged venv (**DB may be migrated to v7 during this step**), swaps to `/opt/jarvis` (prev at `/opt/jarvis.prev-<ts>`), installs both units, enables/starts `jarvis.service`, and checks `systemctl is-active`, `http://127.0.0.1:<port>/health`, `/status`. Only after main health passes does it apply the Discord policy: `JARVIS_DISCORD_START=false` (default) disables `jarvis-discord.service` and verifies `disabled`/`inactive`; `true` enables and starts it and verifies `enabled`/`active`.
 
 If it aborts: stop, preserve logs/output, follow Section 7 using the backup dir printed by the script.
 
@@ -61,8 +61,10 @@ If it aborts: stop, preserve logs/output, follow Section 7 using the backup dir 
 systemctl status jarvis --no-pager | sed -n '1,80p'
 curl -fsS http://127.0.0.1:8000/health
 curl -fsS http://127.0.0.1:8000/status
+systemctl is-enabled jarvis-discord.service || true
+systemctl is-active jarvis-discord.service || true
 ```
-Optional (operator, read-only): check DB integrity/version consistent with README expectations (do not expose secrets).
+For the default `JARVIS_DISCORD_START=false` rehearsal, the last two commands must report `disabled` and `inactive`; for explicit opt-in with `true`, they must report `enabled` and `active`. Optional (operator, read-only): check DB integrity/version consistent with README expectations (do not expose secrets).
 
 ## 7) Rollback / recovery — **[MUTATES PI]** (approval required)
 Use backup from the same rehearsal timestamp (authoritative). On Pi:

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from ipaddress import ip_address
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from jarvis.github.origins import (
     DEFAULT_GITHUB_API_ORIGINS,
@@ -22,6 +23,37 @@ from jarvis.github.origins import (
 DEFAULT_CONFIG_PATH = Path("config/config.toml")
 
 _VALID_LOG_LEVELS = frozenset({"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG", "NOTSET"})
+
+
+def normalize_ollama_base_url(value: object) -> str:
+    """Normalize an Ollama endpoint and reject every non-loopback destination."""
+    text = str(value).strip() if value is not None else ""
+    try:
+        parts = urlsplit(text)
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("ollama_base_url must be a valid loopback HTTP URL") from exc
+    if (
+        parts.scheme != "http"
+        or not hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path.rstrip("/")
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError("ollama_base_url must be a loopback HTTP URL without path or credentials")
+    try:
+        address = ip_address(hostname)
+    except ValueError as exc:
+        raise ValueError("ollama_base_url must use an IP loopback address") from exc
+    mapped = getattr(address, "ipv4_mapped", None)
+    if not address.is_loopback and not (mapped is not None and mapped.is_loopback):
+        raise ValueError("ollama_base_url must use an IP loopback address")
+    host = f"[{address}]" if ":" in str(address) else str(address)
+    suffix = f":{port}" if port is not None else ""
+    return f"http://{host}{suffix}"
 
 _TOML_KEYS: dict[tuple[str, str], str] = {
     ("app", "name"): "app_name",
@@ -54,6 +86,11 @@ _ENV_KEYS: dict[str, str] = {
         "github_retry_base_seconds",
         "github_retry_max_seconds",
         "github_max_attempts",
+        "ai_analysis_enabled",
+        "ollama_base_url",
+        "ollama_model",
+        "ollama_timeout_seconds",
+        "ollama_max_response_bytes",
     )
 }
 
@@ -82,6 +119,11 @@ class Settings:
     github_retry_base_seconds: float = 5.0
     github_retry_max_seconds: float = 300.0
     github_max_attempts: int = 5
+    ai_analysis_enabled: bool = False
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "llama3.2:3b"
+    ollama_timeout_seconds: float = 30.0
+    ollama_max_response_bytes: int = 65536
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -90,6 +132,8 @@ class Settings:
             tuple(normalize_origin(origin) for origin in self.github_allowed_api_origins),
         )
         object.__setattr__(self, "host", self.host.strip())
+        object.__setattr__(self, "ollama_base_url", normalize_ollama_base_url(self.ollama_base_url))
+        object.__setattr__(self, "ollama_model", self.ollama_model.strip())
         if self.github_app_id is not None:
             object.__setattr__(self, "github_app_id", self.github_app_id.strip())
         _validate_values(self)
@@ -262,6 +306,20 @@ def _validate_values(settings: Settings) -> None:
     _require_finite_positive(settings.github_api_timeout_seconds, "github_api_timeout_seconds")
     if settings.github_retry_max_seconds < settings.github_retry_base_seconds:
         raise ValueError("github_retry_max_seconds must be >= github_retry_base_seconds")
+    if settings.ai_analysis_enabled and not settings.ollama_model:
+        raise ValueError("ollama_model is required when ai_analysis_enabled=True")
+    _require_finite_positive(settings.ollama_timeout_seconds, "ollama_timeout_seconds")
+    if settings.ollama_max_response_bytes < 1:
+        raise ValueError("ollama_max_response_bytes must be positive")
+    if settings.ai_analysis_enabled and settings.github_worker_enabled:
+        minimum_lease = math.ceil(
+            settings.github_api_timeout_seconds * 4 + settings.ollama_timeout_seconds * 4 + 5
+        )
+        if settings.github_job_lease_seconds < minimum_lease:
+            raise ValueError(
+                "github_job_lease_seconds must be at least "
+                f"{minimum_lease} for the configured API and Ollama timeouts"
+            )
 
 
 def _validate(settings: Settings) -> None:
@@ -330,6 +388,11 @@ def load_settings(
         "github_retry_base_seconds": 5.0,
         "github_retry_max_seconds": 300.0,
         "github_max_attempts": 5,
+        "ai_analysis_enabled": False,
+        "ollama_base_url": "http://127.0.0.1:11434",
+        "ollama_model": "llama3.2:3b",
+        "ollama_timeout_seconds": 30.0,
+        "ollama_max_response_bytes": 65536,
     }
     if path is not None:
         values.update(_read_toml(path))
@@ -379,6 +442,15 @@ def load_settings(
         ),
         github_max_attempts=_coerce_required_int(
             values["github_max_attempts"], "github_max_attempts"
+        ),
+        ai_analysis_enabled=_coerce_bool(values["ai_analysis_enabled"], "ai_analysis_enabled"),
+        ollama_base_url=str(values["ollama_base_url"]),
+        ollama_model=str(values["ollama_model"]),
+        ollama_timeout_seconds=_coerce_float(
+            values["ollama_timeout_seconds"], "ollama_timeout_seconds"
+        ),
+        ollama_max_response_bytes=_coerce_required_int(
+            values["ollama_max_response_bytes"], "ollama_max_response_bytes"
         ),
     )
     _validate(settings)

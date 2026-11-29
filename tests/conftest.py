@@ -83,6 +83,15 @@ def worker_settings(settings: Settings, generated_rsa_key) -> Settings:
 
 
 @pytest.fixture
+def analysis_settings(worker_settings: Settings) -> Settings:
+    return replace(
+        worker_settings,
+        ai_analysis_enabled=True,
+        github_job_lease_seconds=240,
+    )
+
+
+@pytest.fixture
 def queue_config(worker_settings: Settings) -> QueueConfig:
     return queue_config_from_settings(worker_settings)
 

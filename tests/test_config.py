@@ -1,5 +1,6 @@
 """Tests for configuration loading and validation."""
 
+import math
 from dataclasses import replace
 from pathlib import Path
 
@@ -282,3 +283,77 @@ def test_github_app_id_is_normalized(tmp_path: Path) -> None:
         }
     )
     assert settings.github_app_id == "12345"
+
+
+def test_ai_analysis_is_disabled_by_default() -> None:
+    settings = load_settings(environ={})
+    assert settings.ai_analysis_enabled is False
+    assert settings.ollama_base_url == "http://127.0.0.1:11434"
+    assert settings.ollama_model == "llama3.2:3b"
+    assert settings.ollama_timeout_seconds == 30.0
+    assert settings.ollama_max_response_bytes == 65536
+
+
+def test_ollama_settings_are_loaded_from_environment() -> None:
+    settings = load_settings(
+        environ={
+            "JARVIS_AI_ANALYSIS_ENABLED": "true",
+            "JARVIS_OLLAMA_BASE_URL": " http://127.0.0.1:11434/ ",
+            "JARVIS_OLLAMA_MODEL": " local-model ",
+            "JARVIS_OLLAMA_TIMEOUT_SECONDS": "12.5",
+            "JARVIS_OLLAMA_MAX_RESPONSE_BYTES": "4096",
+        }
+    )
+    assert settings.ai_analysis_enabled is True
+    assert settings.ollama_base_url == "http://127.0.0.1:11434"
+    assert settings.ollama_model == "local-model"
+    assert settings.ollama_timeout_seconds == 12.5
+    assert settings.ollama_max_response_bytes == 4096
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://127.0.0.1:11434",
+        "http://localhost:11434",
+        "http://192.168.1.10:11434",
+        "http://user@127.0.0.1:11434",
+        "http://127.0.0.1:11434/api",
+        "http://127.0.0.1:11434?x=1",
+        "http://127.0.0.1:11434#frag",
+    ],
+)
+def test_ollama_base_url_must_be_local_http_endpoint(value: str) -> None:
+    with pytest.raises(ValueError, match="ollama_base_url"):
+        load_settings(environ={"JARVIS_OLLAMA_BASE_URL": value})
+
+
+def test_ai_analysis_requires_model() -> None:
+    with pytest.raises(ValueError, match="ollama_model is required"):
+        load_settings(
+            environ={"JARVIS_AI_ANALYSIS_ENABLED": "true", "JARVIS_OLLAMA_MODEL": " "}
+        )
+
+
+def test_ollama_timeout_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="ollama_timeout_seconds must be positive"):
+        load_settings(environ={"JARVIS_OLLAMA_TIMEOUT_SECONDS": "0"})
+
+
+def test_ollama_max_response_bytes_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="ollama_max_response_bytes must be positive"):
+        load_settings(environ={"JARVIS_OLLAMA_MAX_RESPONSE_BYTES": "0"})
+
+
+def test_worker_lease_must_cover_ollama_timeout(analysis_settings: Settings) -> None:
+    with pytest.raises(ValueError, match="github_job_lease_seconds must be at least"):
+        replace(analysis_settings, github_job_lease_seconds=60)
+
+
+def test_worker_lease_covers_analysis_budget(analysis_settings: Settings) -> None:
+    minimum = math.ceil(
+        analysis_settings.github_api_timeout_seconds * 4
+        + analysis_settings.ollama_timeout_seconds * 4
+        + 5
+    )
+    assert analysis_settings.github_job_lease_seconds >= minimum

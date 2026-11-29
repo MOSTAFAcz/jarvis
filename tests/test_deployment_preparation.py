@@ -36,10 +36,23 @@ def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     assert "predeploy.tar.gz" in script
     assert "predeploy.tar.gz.sha256" in script
     assert 'systemd-${SERVICE}-${BACKUP_NAME}.service.bak' in script
-    assert "UNIT_BACKED_UP" in script
     assert "is-active" in script and "still active after stop request" in script
+    assert "DISCORD_SERVICE=jarvis-discord" in script
+    assert "sudo systemctl stop '$DISCORD_SERVICE'" in script
+    assert "jarvis-discord.service" in script
+    assert "systemctl daemon-reload" in script
+    assert "systemctl enable \"$discord_service\"" in script
+    assert "systemctl disable \"$discord_service\"" in script
+    assert "systemctl enable --now \"$discord_service\"" not in script
+    assert "JARVIS_DISCORD_START" in script
+    assert "discord_start=false: unit installed, disabled and not started" in script
+    assert "rollback verification failed" in script
+    assert "BACKUP_CREATED" in script
+    assert "tar -C / -xzf" in script
     assert "sha256sum -c" in script
-    assert script.index("systemctl stop") < script.index("predeploy.tar.gz")
+    assert script.index("sudo systemctl stop '$SERVICE'") < script.index(
+        'tar -C / -czf "$backup_dir/predeploy.tar.gz"'
+    )
     assert ".venv" in script
     assert "--exclude '.venv*'" in script or "--exclude='.venv*'" in script
     assert "config/config.toml" in script
@@ -56,6 +69,9 @@ def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     assert "schema_phase" in script
     assert "MIGRATIONS_DIR" in script
     assert '"004_queue_indexes.sql"' in script
+    assert '"005_incident_analysis.sql"' in script
+    assert '"006_notifications.sql"' in script
+    assert '"007_discord_hardening.sql"' in script
     assert "NEXT_RELEASE" in script or "PREV_RELEASE" in script
     assert 'curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health"' in script
     assert 'curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status"' in script
@@ -84,6 +100,12 @@ def test_environment_example_is_safe_by_default() -> None:
     assert "JARVIS_DB_PATH=/var/lib/jarvis/jarvis.db" in env
     assert "JARVIS_GITHUB_ENABLED=false" in env
     assert "JARVIS_GITHUB_WORKER_ENABLED=false" in env
+    assert "JARVIS_GITHUB_JOB_LEASE_SECONDS=900" in env
+    assert "JARVIS_AI_ANALYSIS_ENABLED=false" in env
+    assert "JARVIS_OLLAMA_BASE_URL=http://127.0.0.1:11434" in env
+    assert "JARVIS_OLLAMA_MODEL=llama3.2:3b" in env
+    assert "JARVIS_OLLAMA_TIMEOUT_SECONDS=180" in env
+    assert "JARVIS_OLLAMA_MAX_RESPONSE_BYTES=65536" in env
     assert "SECRET" not in env
     assert "PRIVATE_KEY" not in env
 
@@ -110,7 +132,7 @@ def test_deployment_documentation_lists_required_secrets_and_app_settings() -> N
         "bash -s",
         "sudo -u jarvis",
         "0640",
-        "schema_version=4 integrity=ok schema_phase=4",
+        "schema_version=7 integrity=ok schema_phase=7",
         "installed package's migrations directory",
         "Four-hour stability window",
         "Twenty-four-hour soak",
@@ -157,9 +179,28 @@ def test_migration_chain_is_contiguous_and_current() -> None:
         "002_github.sql",
         "003_queue_lease.sql",
         "004_queue_indexes.sql",
+        "005_incident_analysis.sql",
+        "006_notifications.sql",
+        "007_discord_hardening.sql",
     ]
     indexes = (migrations_dir / "004_queue_indexes.sql").read_text(encoding="utf-8")
     assert "CREATE INDEX IF NOT EXISTS idx_github_audit_delivery_outcome" in indexes
     assert "CREATE INDEX IF NOT EXISTS idx_github_audit_event_outcome" in indexes
     assert "CREATE INDEX IF NOT EXISTS idx_github_jobs_status_updated" in indexes
     assert "UPDATE app_meta SET value = '4' WHERE key = 'schema_phase';" in indexes
+    analysis = (migrations_dir / "005_incident_analysis.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS github_incident_analyses" in analysis
+    assert "delivery_id TEXT NOT NULL UNIQUE" in analysis
+    assert "UPDATE app_meta SET value = '5' WHERE key = 'schema_phase';" in analysis
+    notifications = (migrations_dir / "006_notifications.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS notification_events" in notifications
+    assert "CREATE TABLE IF NOT EXISTS notification_deliveries" in notifications
+    assert "CREATE TABLE IF NOT EXISTS notification_audit" in notifications
+    assert "dedupe_key  TEXT NOT NULL UNIQUE" in notifications
+    assert "UPDATE app_meta SET value = '6' WHERE key = 'schema_phase';" in notifications
+    hardening = (migrations_dir / "007_discord_hardening.sql").read_text(encoding="utf-8")
+    assert "lease_until" in hardening
+    assert "worker_id" in hardening
+    assert "claim_token" in hardening
+    assert "discord_command_state" in hardening
+    assert "UPDATE app_meta SET value = '7' WHERE key = 'schema_phase';" in hardening

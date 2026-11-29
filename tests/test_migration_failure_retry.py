@@ -18,10 +18,10 @@ def test_migrate_idempotent_on_already_current(tmp_path: Path) -> None:
     con = db.connect()
     try:
         v1 = current_version(con)
-        assert v1 == 4
+        assert v1 == 7
         # run migrate again (should be no-op)
         migrate(con, Path(__file__).resolve().parents[1] / "src/jarvis/database/migrations")
-        assert current_version(con) == 4
+        assert current_version(con) == 7
     finally:
         con.close()
 

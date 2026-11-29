@@ -13,6 +13,8 @@ venv/
 .env
 .env.*
 !.env.example
+discord.env
+jarvis-discord.env
 *.pem
 *.key
 *.p12

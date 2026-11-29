@@ -99,15 +99,15 @@ Graceful shutdown and cancellation release a running job back to `queued` withou
 | `GET /github/admin/jobs` | Local-only paginated queue job state |
 | `GET /github/admin/audit` | Local-only paginated sanitized audit events |
 
-`/status` returns HTTP 503 if the database has not been initialized. Admin endpoints return HTTP 503 with a generic message if the Phase 2 schema or database is unavailable; internal database error text is logged by type only. Admin query parameters are strictly validated and pages are limited to 100 items. Webhook payloads are never returned. `/github/admin/status` also reports worker ID, queue settings, event/audit breakdowns and the age of the oldest queued/running job.
+`/status` returns HTTP 503 if the database has not been initialized. Admin endpoints return HTTP 503 with a generic message if the current schema or database is unavailable; internal database error text is logged by type only. Admin query parameters are strictly validated and pages are limited to 100 items. Webhook payloads are never returned. `/github/admin/status` also reports worker ID, queue settings, event/audit breakdowns and the age of the oldest queued/running job.
 
 ## Database
 
-The SQLite file is created on startup at `JARVIS_DB_PATH` (default `data/jarvis.db`). Migrations live in `src/jarvis/database/migrations` and are applied once, tracked by SQLite's `user_version`. Running startup twice is safe. Phase 2 adds durable webhook events, jobs and audit tables, queue lease columns, and indexes for claim, audit-filter and duplicate-delivery queries. The current schema version is 4.
+The SQLite file is created on startup at `JARVIS_DB_PATH` (default `data/jarvis.db`). Migrations live in `src/jarvis/database/migrations` and are applied once, tracked by SQLite's `user_version`. Running startup twice is safe. Phase 2 added durable webhook events, jobs and audit tables, queue lease columns, and indexes for claim, audit-filter and duplicate-delivery queries. M7 adds local incident-analysis persistence in `github_incident_analyses`. M8.1 adds the notification outbox, delivery records and audit tables. M8.2 adds a separate outbound-only Discord process that reads the same outbox. M8.2.1 adds leased atomic delivery claims, guarded acknowledgements, persistent command cursors and best-effort Discord reconciliation; exactly-once delivery is not guaranteed. The current schema version is 7.
 
 ## Deployment (template only)
 
-`deploy/` contains a systemd unit, an example environment file, a hardened deployment script and `deploy/README.md` with the M6.1 compatibility, backup, migration, rollback, secret and stability plans. These are templates and have not been executed for Phase 2 or M6.1:
+`deploy/` contains systemd units, example environment files, a hardened deployment script and `deploy/README.md` with the M6.1/M7 compatibility, backup, migration, rollback, secret and stability plans. The Discord bot is a separate process with its own environment file; its token is never part of the API configuration. These are templates and have not been executed for Phase 2, M6.1, M7, or M8.2:
 
 - Application: `/opt/jarvis`
 - Persistent data: `/var/lib/jarvis`

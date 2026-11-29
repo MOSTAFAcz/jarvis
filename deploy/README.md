@@ -1,6 +1,6 @@
-# M6.1 Production Preparation
+# M7 Production Preparation
 
-This directory contains deployment templates only. M6.1 did not contact, inspect or modify the Raspberry Pi and did not configure real GitHub credentials.
+This directory contains deployment templates only. M7 release candidate preparation did not contact, inspect or modify the Raspberry Pi and did not configure real GitHub credentials.
 
 ## Scope and assumptions
 
@@ -149,9 +149,18 @@ Required non-secret environment values in the example file:
 - `JARVIS_PORT=8000`
 - `JARVIS_LOG_LEVEL=INFO`
 - `JARVIS_DB_PATH=/var/lib/jarvis/jarvis.db`
-- `JARVIS_GITHUB_ENABLED=false` until explicitly approved
-- `JARVIS_GITHUB_WORKER_ENABLED=false` until explicitly approved
+- `JARVIS_GITHUB_ENABLED=false`
+- `JARVIS_GITHUB_WORKER_ENABLED=false`
 - `PYTHONDONTWRITEBYTECODE=1`
+
+M7 local analysis values in the example file. AI analysis stays disabled for the initial deployment; enable it only after local Ollama is installed, running on loopback, and validated with a synthetic delivery:
+
+- `JARVIS_AI_ANALYSIS_ENABLED=false`
+- `JARVIS_OLLAMA_BASE_URL=http://127.0.0.1:11434`
+- `JARVIS_OLLAMA_MODEL=llama3.2:3b`
+- `JARVIS_OLLAMA_TIMEOUT_SECONDS=180` for Pi 5 CPU inference
+- `JARVIS_OLLAMA_MAX_RESPONSE_BYTES=65536`
+- `JARVIS_GITHUB_JOB_LEASE_SECONDS=900` when enabling AI analysis with the 180 second Ollama timeout
 
 File permissions:
 
@@ -197,12 +206,22 @@ sudo sha256sum -c /var/backups/jarvis/manual/predeploy.tar.gz.sha256
 Deployment command template, to be run only after explicit approval:
 
 ```bash
-PI_HOST=<operator-provided-host> JARVIS_DEPLOY_CONFIRM=DEPLOY ./deploy/deploy.sh
+PI_HOST=<operator-provided-host> JARVIS_DEPLOY_CONFIRM=DEPLOY JARVIS_DISCORD_START=false ./deploy/deploy.sh
 ```
 
-### Supported Phase 1 → Phase 2 upgrade path (M6.1.8 validated)
+### Discord start policy (M8.2.3.1)
 
-This is the only upgrade path described here for moving the observed production-era Phase 1 database to the Phase 2 schema.
+`JARVIS_DISCORD_START` accepts only `true` or `false` and defaults to `false`.
+
+- `false` (default, safe): the Discord unit is installed but **not enabled**. If it was enabled before deployment, the script disables it. Expected final state is `systemctl is-enabled jarvis-discord` = `disabled` and `systemctl is-active jarvis-discord` = `inactive`. It will not start after a Raspberry Pi reboot.
+- `true`: the Discord unit is enabled and started **only after** `jarvis.service` is active and `/health` plus `/status` have passed. Expected final state is `enabled` and `active`.
+- `enabled`/`active` describes a unit that is started now and again at boot. `disabled`/`inactive` describes a unit that is present but stopped now and not started at boot.
+- Any other value is rejected before preflight checks and before any SSH operation.
+- If deployment fails after a backup exists, rollback restores the exact pre-deployment `enabled`/`active` state of both services, including Discord.
+
+### Supported legacy upgrade path to M7 (M6.1.8 validated through schema 4)
+
+This is the upgrade path described here for moving the observed production-era Phase 1 or Phase 2 database to the current M7 schema.
 
 **Exact legacy starting state (observed on Pi backup `/home/jarvis/backups/jarvis-m6/20261119T184727Z/jarvis.db.backup`, verified locally):**
 
@@ -217,27 +236,28 @@ This is the only upgrade path described here for moving the observed production-
 **How upgrade is performed (authoritative behavior):**
 
 - The application uses `Database.initialize()` / `jarvis.database.migrator.migrate()` which applies SQL migration files in order by numeric prefix when `target > PRAGMA user_version`. Migration files are applied in transactions per file: on success the file’s changes are committed and `PRAGMA user_version` is advanced to that target; on failure the transaction is rolled back and the error is raised (earlier successfully committed migration files remain applied).
-- Migrations in this branch: `001_init.sql` (user_version becomes 1 after apply by migrator), `002_github.sql` (creates GitHub tables/indexes, sets `app_meta.schema_phase='2'`), `003_queue_lease.sql` (adds lease columns/indexes, sets `schema_phase='3'`), `004_queue_indexes.sql` (adds indexes, sets `schema_phase='4'`).
-- `deploy/deploy.sh` stops the service, creates a timestamped backup (including the DB) **before** running the migration validation step, then runs a validation using the new code environment (`.venv.next`) that calls `Database.initialize()` against the live DB and asserts the final state below. **This means the live database may be migrated to Phase 2 during that validation step, before the new application virtualenv is promoted and before the new `jarvis.service` unit is installed/enabled in the final swap sequence.** If a later deployment step fails after migration has succeeded, the on-disk DB can already be at Phase 2 schema while the running/installed application code is still the old version — that is an unsupported mixed state.
+- Migrations in this branch: `001_init.sql` (user_version becomes 1 after apply by migrator), `002_github.sql` (creates GitHub tables/indexes, sets `app_meta.schema_phase='2'`), `003_queue_lease.sql` (adds lease columns/indexes, sets `schema_phase='3'`), `004_queue_indexes.sql` (adds indexes, sets `schema_phase='4'`), `005_incident_analysis.sql` (creates incident-analysis table/indexes, sets `schema_phase='5'`), `006_notifications.sql` (creates notification outbox/delivery/audit tables, sets `schema_phase='6'`), `007_discord_hardening.sql` (adds leased delivery claims and persistent Discord command cursors, sets `schema_phase='7'`).
+- `deploy/deploy.sh` stops `jarvis.service` and any installed `jarvis-discord.service`, creates a timestamped backup (including the DB) **before** running the migration validation step, then runs a validation using the new code environment (`.venv.next`) that calls `Database.initialize()` against the live DB and asserts the final state below. **This means the live database may be migrated to the current M8.2.1 schema during that validation step, before the new application virtualenv is promoted and before the units are installed/enabled in the final swap sequence.** If a later deployment step fails after migration has succeeded, the on-disk DB can already be at schema version 7 while the running/installed application code is still an older version — that is an unsupported mixed state.
 
 **Final expected schema state after a successful upgrade:**
 
-- `PRAGMA user_version` = `4`.
+- `PRAGMA user_version` = `7`.
 - `PRAGMA integrity_check` = `ok`.
-- `app_meta` contains `schema_phase='4'` (and preserves pre-existing keys such as `initialized_by='jarvis-phase-1'`).
-- All four migration files `001_init.sql`, `002_github.sql`, `003_queue_lease.sql`, `004_queue_indexes.sql` are present in the installed package’s migrations directory.
-- Phase 2 tables exist: `app_meta`, `github_events`, `github_jobs`, `github_audit` (plus SQLite internal objects as normal).
+- `app_meta` contains `schema_phase='7'` (and preserves pre-existing keys such as `initialized_by='jarvis-phase-1'`).
+- All seven migration files `001_init.sql`, `002_github.sql`, `003_queue_lease.sql`, `004_queue_indexes.sql`, `005_incident_analysis.sql`, `006_notifications.sql`, `007_discord_hardening.sql` are present in the installed package’s migrations directory.
+- Current tables exist: `app_meta`, `github_events`, `github_jobs`, `github_audit`, `github_incident_analyses`, `notification_events`, `notification_deliveries`, `notification_audit`, `discord_command_state` (plus SQLite internal objects as normal).
 
 **Recovery implications if migration succeeds but a later deployment step fails:**
 
-- Treat the automatic pre-deploy backup (taken at stop, before migration/rsync/deploy steps that change the deployed app) as the primary restore point for **full rollback** to the pre-Phase-2 state: restoring that backup’s `var/lib/jarvis` (DB) together with matching `opt/jarvis` application files and `/etc/jarvis`/unit state as described in Rollback returns you to a coherent Phase 1 system only if you restore that consistent snapshot set.
-- **Restoring only old application code is insufficient after a successful schema upgrade.** The migrated SQLite database (user_version 4, Phase 2 tables/columns, `schema_phase='4'`) is not compatible with the old Phase 1 application code. Starting old code against a Phase 2-migrated DB can cause startup failures, runtime errors, or data corruption risks; always restore DB and application code (and config/unit as appropriate) together to a known-matching pair.
+- Treat the automatic pre-deploy backup (taken at stop, before migration/rsync/deploy steps that change the deployed app) as the primary restore point for **full rollback** to the pre-upgrade state: restoring that backup’s `var/lib/jarvis` (DB) together with matching `opt/jarvis` application files and `/etc/jarvis`/unit state as described in Rollback returns you to a coherent system only if you restore that consistent snapshot set.
+- **Restoring only old application code is insufficient after a successful schema upgrade.** The migrated SQLite database (user_version 7, Phase 2 plus M7/M8.1/M8.2.1 tables/columns, `schema_phase='7'`) is not a validated pair with older application code. Starting old code against a schema-7 DB can cause startup failures, runtime errors, or data corruption risks; always restore DB and application code (and config/unit as appropriate) together to a known-matching pair.
 - If you must recover after partial deployment: follow the Rollback section carefully. Prefer restoring from the timestamped backup taken by `deploy.sh` for the same deployment attempt when the DB was included in that backup **at the pre-migration snapshot time** (the script backs up before running the migration validation that calls `initialize()`). Confirm checksums before restore.
 
 Manual migration check (reference):
 
 ```bash
 sudo systemctl stop jarvis
+sudo systemctl stop jarvis-discord 2>/dev/null || true
 sudo -u jarvis bash -s <<'REMOTE'
 set -euo pipefail
 set -a
@@ -264,10 +284,13 @@ expected = {
     "002_github.sql",
     "003_queue_lease.sql",
     "004_queue_indexes.sql",
+    "005_incident_analysis.sql",
+    "006_notifications.sql",
+    "007_discord_hardening.sql",
 }
-assert version == 4
+assert version == 7
 assert integrity == "ok"
-assert phase == "4"
+assert phase == "7"
 assert expected <= migrations
 print(f"schema_version={version} integrity={integrity} schema_phase={phase}")
 connection.close()
@@ -277,25 +300,46 @@ REMOTE
 
 Expected result:
 
-- `schema_version=4 integrity=ok schema_phase=4`
-- all four migration files present in the installed package's migrations directory
+- `schema_version=7 integrity=ok schema_phase=7`
+- all seven migration files present in the installed package's migrations directory
+
+## Discord bot (M8.2, template only)
+
+The Discord bot is a separate outbound-only process. It uses the M8.1 outbox through `NotificationEngine`; it does not open a port, does not modify FastAPI configuration, and does not run shell commands or system actions. Slash-command endpoints are not used; the bot polls the configured Discord channel and accepts `!ack <delivery_id>` or `/ack <delivery_id>` only from IDs in `JARVIS_DISCORD_ALLOWED_USER_IDS`.
+
+M8.2.1 uses leased claims (`BEGIN IMMEDIATE`, `state='processing'`, `lease_until`, `worker_id`, `claim_token`) so two workers cannot claim the same delivery; an expired lease is reclaimable and a stale worker cannot overwrite a newer claim. Acknowledgements are accepted only for `sent` deliveries, and the audit row contains the Discord `actor=<user_id>`. Command polling paginates with `after`/`before`, respects HTTP 429 `retry_after`, and stores the cursor in `discord_command_state` so restarts do not replay commands. If Discord accepted a message but the process crashed before storing `message_id`, the adapter scans recent messages for the exact `delivery=<id>` footer and records a `recovered` outcome. Discord provides no idempotency key for message creation, so exactly-once delivery is **not** guaranteed; a duplicate remains possible when reconciliation cannot find the message.
+
+For a later Raspberry Pi deployment, use this exact sequence after the application code is installed and schema version 7 is verified:
+
+1. Install the template unit with `sudo install -m 0644 deploy/jarvis-discord.service /etc/systemd/system/jarvis-discord.service`.
+2. Create the private environment file with `sudo install -m 0600 /dev/null /etc/jarvis/discord.env`, then edit it with `sudo -e /etc/jarvis/discord.env` and fill values from `deploy/jarvis-discord.env.example`. Never pass the token as a command-line argument or shell variable.
+3. Set ownership and mode with `sudo chown root:jarvis /etc/jarvis/discord.env` and `sudo chmod 0640 /etc/jarvis/discord.env`.
+4. Set `JARVIS_DB_PATH=/var/lib/jarvis/jarvis.db`, `JARVIS_DISCORD_CHANNEL_ID`, `JARVIS_DISCORD_ALLOWED_USER_IDS`, `JARVIS_DISCORD_BOT_USER_ID` (optional but recommended for reconciliation) and `JARVIS_DISCORD_BOT_TOKEN` in that file. Leave the `JARVIS_DISCORD_API_BASE_URL` default unset unless Discord changes its official API base URL.
+5. Run `sudo systemctl daemon-reload`, then choose the policy explicitly:
+   - Safe default (`disabled`/`inactive`, no autorun after reboot): `sudo systemctl disable --now jarvis-discord.service`, then verify `systemctl is-enabled jarvis-discord.service` reports `disabled` and `systemctl is-active jarvis-discord.service` reports `inactive`.
+   - Explicit opt-in (`enabled`/`active`, starts after reboot): `sudo systemctl enable --now jarvis-discord.service`, then verify both commands report `enabled` and `active`.
+6. Verify with `systemctl status jarvis-discord.service`, `journalctl -u jarvis-discord.service -n 50 --no-pager`, and `/status` for the unchanged API process. Logs must not contain the token.
+7. Send a test notification through the existing Notification Core outbox, confirm delivery in the configured channel, then reply with `!ack <delivery_id>` from an allowed Discord user ID and confirm the delivery state becomes `acknowledged`.
+8. Before any later deploy or manual DB restore, stop both writers with `sudo systemctl stop jarvis.service` and `sudo systemctl stop jarvis-discord.service`; keep the main `jarvis.service` GitHub/AI flags unchanged.
 
 ## Rollback and recovery (M6.1.10)
 
-Use rollback only after stopping the service (`sudo systemctl stop jarvis`).
+Use rollback only after stopping both DB writers (`sudo systemctl stop jarvis.service` and `sudo systemctl stop jarvis-discord.service`).
 
-**Preferred (authoritative):** restore the full backup tar from the deployment attempt (`/var/backups/jarvis/<timestamp>/predeploy.tar.gz`) containing pre-deploy `/opt/jarvis` (incl. `.venv`), `/etc/jarvis`, `/var/lib/jarvis`, and unit snapshot captured by `deploy/deploy.sh`:
+**Preferred (authoritative):** restore the full backup tar from the deployment attempt (`/var/backups/jarvis/<timestamp>/predeploy.tar.gz`) containing pre-deploy `/opt/jarvis` (incl. `.venv`), `/etc/jarvis`, `/var/lib/jarvis`, and both unit snapshots captured by `deploy/deploy.sh`:
 
 ```bash
-sudo systemctl stop jarvis
+sudo systemctl stop jarvis.service
+sudo systemctl stop jarvis-discord.service 2>/dev/null || true
 sudo sha256sum -c /var/backups/jarvis/<timestamp>/predeploy.tar.gz.sha256
 sudo tar -C / -xzf /var/backups/jarvis/<timestamp>/predeploy.tar.gz
 sudo chown -R jarvis:jarvis /opt/jarvis
 sudo systemctl daemon-reload
-sudo systemctl start jarvis
+sudo systemctl start jarvis.service
+sudo systemctl start jarvis-discord.service 2>/dev/null || true
 ```
 
-If the DB was migrated to v4 during a failed deploy (validation ran) but you restore an older app tree from backup, **do not run old code against a migrated DB**. Restore the matching backup set (tar includes DB snapshot taken before migration step in practice only if backup happened first; script backs up then migrates). Treat any post-migration failure as high risk: prefer restoring the full backup tar from the same timestamp and verify `PRAGMA integrity_check`, schema version, and that the restored app matches that DB state.
+If the DB was migrated to v7 during a failed deploy (validation ran) but you restore an older app tree from backup, **do not run old code against a migrated DB**. Restore the matching backup set (tar includes DB snapshot taken before migration step in practice only if backup happened first; script backs up then migrates). Treat any post-migration failure as high risk: prefer restoring the full backup tar from the same timestamp and verify `PRAGMA integrity_check`, schema version, and that the restored app matches that DB state.
 
 **Interrupted deployment (manual recovery):**
 - Inspect: `/opt/jarvis.next-*` (partial staging), `/opt/jarvis.prev-*`, current `/opt/jarvis`, and latest `/var/backups/jarvis/<timestamp>/`.
@@ -336,7 +380,8 @@ Immediate verification, within 15 minutes:
    - `/github/admin/status` returns HTTP 200
    - GitHub enabled is `false` for the initial deployment
 4. Verify database:
-   - version 4
+     - version 7
+
    - `PRAGMA integrity_check` returns `ok`
    - no unexpected growth in jobs or audit tables
 5. Verify file permissions and ownership.
