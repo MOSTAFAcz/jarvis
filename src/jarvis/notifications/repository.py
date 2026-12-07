@@ -397,6 +397,62 @@ def set_notification_state_from_deliveries(
     return state
 
 
+def retention_cleanup_notifications(
+    database: Database,
+    *,
+    older_than_days: int,
+    now: str | None = None,
+) -> int:
+    """Delete old, fully finished notification events/deliveries older than N days.
+
+    Notifications that still have any delivery in a pending state (``queued`` or
+    ``processing``) are preserved, per the retention policy. The decision and the
+    corresponding deletes run inside a single ``BEGIN IMMEDIATE`` transaction so a
+    concurrent claim cannot move a delivery into an active state between the check
+    and the removal. ``notification_audit`` rows are never touched.
+    """
+    if older_than_days < 1:
+        raise ValueError("older_than_days must be at least 1")
+    now_str = timestamp(now) if now is not None else utc_now()
+    cutoff_dt = datetime.fromisoformat(now_str) - timedelta(days=older_than_days)
+    cutoff = timestamp(cutoff_dt)
+    pending_states = (
+        NotificationState.QUEUED.value,
+        NotificationState.PROCESSING.value,
+    )
+    deleted = 0
+    with database.connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            rows = connection.execute(
+                "SELECT id FROM notification_events WHERE created_at < ?",
+                (cutoff,),
+            ).fetchall()
+            for row in rows:
+                notification_id = int(row["id"])
+                pending = connection.execute(
+                    "SELECT 1 FROM notification_deliveries "
+                    "WHERE notification_id = ? AND state IN (?, ?) LIMIT 1",
+                    (notification_id, *pending_states),
+                ).fetchone()
+                if pending is not None:
+                    continue
+                connection.execute(
+                    "DELETE FROM notification_deliveries WHERE notification_id = ?",
+                    (notification_id,),
+                )
+                connection.execute(
+                    "DELETE FROM notification_events WHERE id = ?",
+                    (notification_id,),
+                )
+                deleted += 1
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+    return deleted
+
+
 def acknowledge_delivery(
     database: Database, delivery_id: int, *, now: str
 ) -> tuple[Delivery, Notification, bool] | None:
@@ -485,6 +541,7 @@ __all__ = [
     "load_notification_by_key",
     "load_notification_by_source_key",
     "refresh_notification",
+    "retention_cleanup_notifications",
     "set_notification_state_from_deliveries",
     "shift",
     "timestamp",

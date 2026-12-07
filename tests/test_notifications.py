@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -19,6 +20,7 @@ from jarvis.notifications import (
     Priority,
     repository,
 )
+from jarvis.notifications.repository import retention_cleanup_notifications
 
 T0 = "2026-11-26T15:00:00.000+00:00"
 
@@ -52,6 +54,16 @@ def _database(settings: Settings) -> Database:
 def _rows(database: Database, table: str) -> list[dict[str, object]]:
     with database.connection() as connection:
         return [dict(row) for row in connection.execute(f"SELECT * FROM {table}")]
+
+
+def _set_delivery_state(database: Database, dedupe_key: str, state: str) -> None:
+    with database.connection() as connection:
+        connection.execute(
+            "UPDATE notification_deliveries SET state = ? WHERE notification_id = "
+            "(SELECT id FROM notification_events WHERE dedupe_key = ?)",
+            (state, dedupe_key),
+        )
+        connection.commit()
 
 
 def _seed_m7_analysis(database: Database, stamp: str) -> None:
@@ -526,3 +538,183 @@ def test_acknowledgement_rejects_unconfirmed_states(settings: Settings) -> None:
     assert engine.acknowledge(2) is False
     assert engine.acknowledge(3) is False
     assert "acknowledged" not in repository.audit_outcomes(engine.database)
+
+
+OLD = "2025-01-01T00:00:00.000+00:00"
+
+
+def _notify_old(engine: NotificationEngine, key: str) -> None:
+    engine.notify(
+        source="test",
+        priority="P3",
+        title=key,
+        message=key,
+        dedupe_key=key,
+        now=OLD,
+    )
+
+
+def _event_keys(database: Database) -> set[str]:
+    return {str(event["dedupe_key"]) for event in _rows(database, "notification_events")}
+
+
+def test_notification_retention_cleanup(settings: Settings) -> None:
+    engine = NotificationEngine(_database(settings), adapters=[NullAdapter()])
+    # old, finished delivery - should be deleted
+    _notify_old(engine, "test:old")
+    _set_delivery_state(engine.database, "test:old", "sent")
+    # recent - should be preserved regardless of state
+    engine.notify(
+        source="test",
+        priority="P3",
+        title="new",
+        message="new",
+        dedupe_key="test:new",
+        now=T0,
+    )
+    # old but pending deliveries - must be preserved
+    _notify_old(engine, "test:old-processing")
+    _set_delivery_state(engine.database, "test:old-processing", "processing")
+    _notify_old(engine, "test:old-queued")
+
+    deleted = retention_cleanup_notifications(engine.database, older_than_days=90, now=T0)
+
+    assert deleted == 1
+    keys = _event_keys(engine.database)
+    assert "test:old" not in keys
+    assert "test:new" in keys
+    assert "test:old-processing" in keys
+    assert "test:old-queued" in keys
+
+
+def test_retention_preserves_queued(settings: Settings) -> None:
+    engine = NotificationEngine(_database(settings), adapters=[NullAdapter()])
+    _notify_old(engine, "test:queued")
+
+    deleted = retention_cleanup_notifications(engine.database, older_than_days=90, now=T0)
+
+    assert deleted == 0
+    assert "test:queued" in _event_keys(engine.database)
+    deliveries = _rows(engine.database, "notification_deliveries")
+    assert len(deliveries) == 1
+    assert deliveries[0]["state"] == "queued"
+
+
+def test_retention_preserves_processing(settings: Settings) -> None:
+    engine = NotificationEngine(_database(settings), adapters=[NullAdapter()])
+    _notify_old(engine, "test:processing")
+    _set_delivery_state(engine.database, "test:processing", "processing")
+
+    deleted = retention_cleanup_notifications(engine.database, older_than_days=90, now=T0)
+
+    assert deleted == 0
+    assert "test:processing" in _event_keys(engine.database)
+    deliveries = _rows(engine.database, "notification_deliveries")
+    assert len(deliveries) == 1
+    assert deliveries[0]["state"] == "processing"
+
+
+def test_retention_deletes_sent(settings: Settings) -> None:
+    engine = NotificationEngine(_database(settings), adapters=[NullAdapter()])
+    _notify_old(engine, "test:sent")
+    _set_delivery_state(engine.database, "test:sent", "sent")
+
+    deleted = retention_cleanup_notifications(engine.database, older_than_days=90, now=T0)
+
+    assert deleted == 1
+    assert "test:sent" not in _event_keys(engine.database)
+    assert _rows(engine.database, "notification_deliveries") == []
+
+
+def test_retention_deletes_dead(settings: Settings) -> None:
+    engine = NotificationEngine(_database(settings), adapters=[NullAdapter()])
+    _notify_old(engine, "test:dead")
+    _set_delivery_state(engine.database, "test:dead", "dead")
+
+    deleted = retention_cleanup_notifications(engine.database, older_than_days=90, now=T0)
+
+    assert deleted == 1
+    assert "test:dead" not in _event_keys(engine.database)
+    assert _rows(engine.database, "notification_deliveries") == []
+
+
+def test_retention_deletes_acknowledged(settings: Settings) -> None:
+    engine = NotificationEngine(_database(settings), adapters=[NullAdapter()])
+    _notify_old(engine, "test:acknowledged")
+    _set_delivery_state(engine.database, "test:acknowledged", "acknowledged")
+
+    deleted = retention_cleanup_notifications(engine.database, older_than_days=90, now=T0)
+
+    assert deleted == 1
+    assert "test:acknowledged" not in _event_keys(engine.database)
+    assert _rows(engine.database, "notification_deliveries") == []
+
+
+def test_retention_preserves_audit(settings: Settings) -> None:
+    engine = NotificationEngine(_database(settings), adapters=[NullAdapter()])
+    _notify_old(engine, "test:audit")
+    _set_delivery_state(engine.database, "test:audit", "sent")
+
+    with engine.database.connection() as connection:
+        row = connection.execute(
+            "SELECT id FROM notification_events WHERE dedupe_key = ?",
+            ("test:audit",),
+        ).fetchone()
+        notification_id = int(row["id"])
+    audit_before = [
+        dict(audit)
+        for audit in _rows(engine.database, "notification_audit")
+        if audit["notification_id"] == notification_id
+    ]
+    assert audit_before
+
+    deleted = retention_cleanup_notifications(engine.database, older_than_days=90, now=T0)
+
+    assert deleted == 1
+    assert "test:audit" not in _event_keys(engine.database)
+    audit_after = [
+        dict(audit)
+        for audit in _rows(engine.database, "notification_audit")
+        if audit["notification_id"] == notification_id
+    ]
+    assert audit_after == audit_before
+
+
+def test_retention_does_not_race_concurrent_claim(settings: Settings) -> None:
+    database = _database(settings)
+    engine = NotificationEngine(database, adapters=[NullAdapter()])
+    _notify_old(engine, "test:race")
+
+    barrier = threading.Barrier(2)
+
+    def run_cleanup() -> int:
+        barrier.wait()
+        return retention_cleanup_notifications(database, older_than_days=90, now=T0)
+
+    def run_claim() -> list:
+        barrier.wait()
+        return repository.claim_due_deliveries(
+            database, now=T0, worker_id="race-worker", lease_seconds=30, limit=10
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cleanup_future = pool.submit(run_cleanup)
+        claim_future = pool.submit(run_claim)
+        deleted = cleanup_future.result()
+        claimed = claim_future.result()
+
+    # A queued/processing delivery is always protected, so the cleanup can never
+    # delete this notification regardless of how the two transactions interleave.
+    assert deleted == 0
+    assert "test:race" in _event_keys(database)
+    assert len(claimed) == 1
+    deliveries = _rows(database, "notification_deliveries")
+    assert len(deliveries) == 1
+    assert deliveries[0]["state"] == "processing"
+    assert deliveries[0]["worker_id"] == "race-worker"
+
+
+def test_notification_retention_invalid_days(settings: Settings) -> None:
+    engine = NotificationEngine(_database(settings), adapters=[NullAdapter()])
+    with pytest.raises(ValueError):
+        retention_cleanup_notifications(engine.database, older_than_days=0)
