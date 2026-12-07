@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,6 +11,39 @@ from pathlib import Path
 from .migrator import current_version, migrate
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+
+# Switching a brand-new database into WAL mode needs a brief exclusive lock that
+# SQLite returns as ``database is locked`` without honouring ``busy_timeout``.
+# Concurrent first-run initializers therefore retry the switch for a short window
+# instead of failing to bring a service up.
+_WAL_RETRY_SECONDS = 10.0
+_WAL_RETRY_INTERVAL_SECONDS = 0.05
+
+
+def _is_lock_error(exc: sqlite3.OperationalError) -> bool:
+    message = str(exc).lower()
+    return "locked" in message or "busy" in message
+
+
+def _ensure_wal_mode(connection: sqlite3.Connection) -> None:
+    """Put the database into WAL mode, tolerating transient locks on first run."""
+    mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+    if mode in {"wal", "memory"}:
+        # ``memory`` (in-memory DB) cannot use WAL; keep previous behaviour.
+        return
+    deadline = time.monotonic() + _WAL_RETRY_SECONDS
+    while True:
+        try:
+            mode = connection.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        except sqlite3.OperationalError as exc:
+            if not _is_lock_error(exc) or time.monotonic() >= deadline:
+                raise
+        else:
+            if str(mode).lower() == "wal":
+                return
+            if time.monotonic() >= deadline:
+                raise sqlite3.OperationalError("could not enable WAL journal mode")
+        time.sleep(_WAL_RETRY_INTERVAL_SECONDS)
 
 
 class Database:
@@ -45,7 +79,7 @@ class Database:
             ) from exc
         try:
             with self.connection() as connection:
-                connection.execute("PRAGMA journal_mode=WAL")
+                _ensure_wal_mode(connection)
                 migrate(connection, MIGRATIONS_DIR)
         except (OSError, sqlite3.Error) as exc:
             raise RuntimeError(f"Database initialization failed at {self.path}: {exc}") from exc
