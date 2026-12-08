@@ -197,7 +197,11 @@ if command == "install":
 
 if command == "stat":
     if "%U:%G" in args:
-        print("jarvis:jarvis")
+        path = rewrite(args[-1])
+        if path.endswith("/etc/jarvis"):
+            print("root:jarvis")
+        else:
+            print("jarvis:jarvis")
     else:
         print("750")
     sys.exit(0)
@@ -225,6 +229,9 @@ if command == "python3" and args[:2] == ["-m", "venv"]:
     sys.exit(0)
 
 if command == "python3":
+    if args == ["--version"]:
+        print("Python 3.13.5")
+        sys.exit(0)
     if args in (
         ["-c", "import sys; assert sys.version_info[:2] == (3, 13)"],
         ["-c", "import ensurepip"],
@@ -258,6 +265,10 @@ if command == "fuser":
     sys.exit(1)
 
 if command == "id":
+    if "-un" in args:
+        print("jarvis")
+    elif "-u" in args:
+        print("1000")
     sys.exit(0)
 
 if command == "uname":
@@ -337,7 +348,9 @@ def _initialize_sandbox(tmp_path: Path, *, schema_version: int = 7) -> Path:
         sandbox / "var/backups/jarvis",
     ):
         directory.mkdir(parents=True, exist_ok=True)
-    (sandbox / "etc/os-release").write_text("VERSION_ID=13\n", encoding="utf-8")
+    (sandbox / "etc/os-release").write_text(
+        'ID=debian\nVERSION_ID="13"\n', encoding="utf-8"
+    )
     db_path = sandbox / "var/lib/jarvis/jarvis.db"
     (sandbox / "etc/jarvis/jarvis.env").write_text(
         f"JARVIS_DB_PATH={db_path}\nJARVIS_PORT=8000\n", encoding="utf-8"
@@ -413,7 +426,11 @@ def _run_deploy(
             "FAIL_MIGRATION": "1" if fail_migration else "0",
             "FAIL_MIGRATION_SQL": fail_migration_sql or "",
             "FAIL_NEXT_CLEANUP": "1" if fail_next_cleanup else "0",
-            "GIT_BRANCH": "feature/deploy-behavior",
+            "JARVIS_GITHUB_ENABLED": "false",
+            "JARVIS_GITHUB_WEBHOOK_ENABLED": "false",
+            "JARVIS_GITHUB_WORKER_ENABLED": "false",
+            "JARVIS_AI_ENABLED": "false",
+            "GIT_BRANCH": "feature/m7-incident-analysis",
             "PATH": str(fake_bin) + ":" + original_path,
         }
     )
@@ -456,11 +473,11 @@ def test_deploy_executes_real_script_with_discord_policy(
 
 def test_deploy_rolls_back_health_failure_with_migrations_001_to_007(tmp_path: Path) -> None:
     result, sandbox, state = _run_deploy(
-        tmp_path, discord_start="true", curl_fail_calls=61
+        tmp_path, discord_start="true", curl_fail_calls=30
     )
     combined = result.stdout + result.stderr
     assert result.returncode != 0
-    assert "health/status checks failed" in combined
+    assert "health/status checks failed after retries" in combined
     assert "rollback_verified db_version=7 phase=7" in combined
     assert "rollback mismatch: migrations" not in combined
     assert state["active"]["jarvis"] is True
