@@ -327,7 +327,7 @@ def _write_fakebin(tmp_path: Path) -> Path:
     return fake_bin
 
 
-def _initialize_sandbox(tmp_path: Path, *, schema_version: int = 7) -> Path:
+def _initialize_sandbox(tmp_path: Path, *, schema_version: int = 9) -> Path:
     sandbox = tmp_path / "pi"
     for directory in (
         sandbox / "etc/jarvis",
@@ -359,10 +359,20 @@ def _initialize_sandbox(tmp_path: Path, *, schema_version: int = 7) -> Path:
         ):
             connection.executescript((migrations / name).read_text(encoding="utf-8"))
         connection.execute("PRAGMA user_version = 4")
-    elif schema_version == 7:
-        connection.execute("CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT)")
-        connection.execute("INSERT INTO app_meta VALUES ('schema_phase', '7')")
-        connection.execute("PRAGMA user_version = 7")
+    elif schema_version == 9:
+        for name in (
+            "001_init.sql",
+            "002_github.sql",
+            "003_queue_lease.sql",
+            "004_queue_indexes.sql",
+            "005_incident_analysis.sql",
+            "006_notifications.sql",
+            "007_discord_hardening.sql",
+            "008_web_monitoring.sql",
+            "009_web_monitoring_leases.sql",
+        ):
+            connection.executescript((migrations / name).read_text(encoding="utf-8"))
+        connection.execute("PRAGMA user_version = 9")
     else:
         raise AssertionError(f"unsupported sandbox schema version: {schema_version}")
     connection.commit()
@@ -379,7 +389,7 @@ def _run_deploy(
     fail_migration: bool = False,
     fail_migration_sql: str | None = None,
     fail_next_cleanup: bool = False,
-    schema_version: int = 7,
+    schema_version: int = 9,
 ) -> tuple[subprocess.CompletedProcess[str], Path, dict[str, dict[str, bool]]]:
     fake_bin = _write_fakebin(tmp_path)
     sandbox = _initialize_sandbox(tmp_path, schema_version=schema_version)
@@ -438,7 +448,7 @@ def test_deploy_executes_real_script_with_discord_policy(
     combined = result.stdout + result.stderr
     assert result.returncode == 0, combined
     assert "deployment complete" in combined
-    assert "schema_version=7 integrity=ok schema_phase=7" in combined
+    assert "schema_version=9 integrity=ok schema_phase=9" in combined
     assert (
         sandbox / "opt/jarvis/src/jarvis/database/migrations/007_discord_hardening.sql"
     ).exists()

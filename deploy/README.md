@@ -288,9 +288,9 @@ expected = {
     "006_notifications.sql",
     "007_discord_hardening.sql",
 }
-assert version == 7
+assert version == 9
 assert integrity == "ok"
-assert phase == "7"
+assert phase == "9"
 assert expected <= migrations
 print(f"schema_version={version} integrity={integrity} schema_phase={phase}")
 connection.close()
