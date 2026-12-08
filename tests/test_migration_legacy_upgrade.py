@@ -8,15 +8,28 @@ from pathlib import Path
 from jarvis.database.database import Database
 from jarvis.database.migrator import current_version
 
-LEGACY_BACKUP = Path(
-    "/home/chlup/jarvis-backups/jarvis-m6-pi-copy-20261119T185036Z/jarvis.db.backup"
-)
+
+def _create_legacy_backup(path: Path) -> Path:
+    """Create a minimal phase-1 database without host-specific fixtures."""
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO app_meta (key, value) VALUES ('initialized_by', 'jarvis-phase-1')"
+        )
+        connection.execute("PRAGMA user_version = 1")
+        connection.commit()
+    finally:
+        connection.close()
+    return path
 
 
 def _copy_legacy_db(tmp_path: Path) -> Path:
-    assert LEGACY_BACKUP.is_file(), f"missing legacy backup: {LEGACY_BACKUP}"
+    legacy_backup = _create_legacy_backup(tmp_path / "legacy_source.db")
     dst = tmp_path / "legacy_copy.db"
-    src = sqlite3.connect(LEGACY_BACKUP)
+    src = sqlite3.connect(legacy_backup)
     dst_conn = sqlite3.connect(dst)
     try:
         src.backup(dst_conn)
@@ -26,9 +39,9 @@ def _copy_legacy_db(tmp_path: Path) -> Path:
     return dst
 
 
-def test_legacy_backup_has_expected_starting_state() -> None:
-    assert LEGACY_BACKUP.is_file()
-    con = sqlite3.connect(LEGACY_BACKUP)
+def test_legacy_backup_has_expected_starting_state(tmp_path: Path) -> None:
+    legacy_backup = _create_legacy_backup(tmp_path / "legacy_source.db")
+    con = sqlite3.connect(legacy_backup)
     try:
         assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert int(con.execute("PRAGMA user_version").fetchone()[0]) == 1

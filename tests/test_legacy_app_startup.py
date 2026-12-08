@@ -10,14 +10,29 @@ from fastapi.testclient import TestClient
 from jarvis.database.database import Database
 from jarvis.main import create_app
 
-LEGACY_BACKUP = Path(
-    "/home/chlup/jarvis-backups/jarvis-m6-pi-copy-20261119T185036Z/jarvis.db.backup"
-)
+
+def _create_legacy_backup(path: Path) -> Path:
+    """Create a minimal schema-1 database without host-specific fixtures."""
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO app_meta (key, value) VALUES ('initialized_by', 'jarvis-phase-1')"
+        )
+        connection.execute("PRAGMA user_version = 1")
+        connection.commit()
+    finally:
+        connection.close()
+    return path
 
 
 def test_app_health_status_after_legacy_upgrade(tmp_path: Path) -> None:
-    dst = tmp_path / "legacy.db"
-    src = sqlite3.connect(LEGACY_BACKUP)
+    legacy_backup = tmp_path / "legacy.db"
+    _create_legacy_backup(legacy_backup)
+    dst = tmp_path / "migrated.db"
+    src = sqlite3.connect(legacy_backup)
     dst_conn = sqlite3.connect(dst)
     try:
         src.backup(dst_conn)
