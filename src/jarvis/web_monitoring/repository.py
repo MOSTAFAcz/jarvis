@@ -66,6 +66,7 @@ def _json_text(value: str, name: str) -> str:
 
 
 def _monitor_row(row: Mapping[str, Any]) -> WebMonitor:
+    keys = set(row.keys())
     return WebMonitor(
         id=int(row["id"]),
         name=str(row["name"]),
@@ -85,6 +86,8 @@ def _monitor_row(row: Mapping[str, Any]) -> WebMonitor:
         last_status=str(row["last_status"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        lease_until=str(row["lease_until"]) if "lease_until" in keys and row["lease_until"] is not None else None,
+        lease_owner=str(row["lease_owner"]) if "lease_owner" in keys and row["lease_owner"] is not None else None,
     )
 
 
@@ -226,7 +229,7 @@ def load_monitor(database: Database, monitor_id: int) -> WebMonitor | None:
         row = connection.execute(
             "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
             "expected_status_min, expected_status_max, max_bytes, max_redirects, headers_json, "
-            "content_hash_algo, next_run_at, last_status, created_at, updated_at "
+            "content_hash_algo, next_run_at, last_status, created_at, updated_at, lease_until, lease_owner "
             "FROM web_monitors WHERE id = ?",
             (monitor_id,),
         ).fetchone()
@@ -254,7 +257,7 @@ def list_monitors(
         rows = connection.execute(
             "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
             "expected_status_min, expected_status_max, max_bytes, max_redirects, headers_json, "
-            "content_hash_algo, next_run_at, last_status, created_at, updated_at "
+            "content_hash_algo, next_run_at, last_status, created_at, updated_at, lease_until, lease_owner "
             f"FROM web_monitors {where} ORDER BY id LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
@@ -271,10 +274,11 @@ def list_due_monitors(
         rows = connection.execute(
             "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
             "expected_status_min, expected_status_max, max_bytes, max_redirects, headers_json, "
-            "content_hash_algo, next_run_at, last_status, created_at, updated_at "
+            "content_hash_algo, next_run_at, last_status, created_at, updated_at, lease_until, lease_owner "
             "FROM web_monitors WHERE enabled = 1 AND next_run_at <= ? "
+            "AND (lease_until IS NULL OR lease_until <= ?) "
             "ORDER BY next_run_at, id LIMIT ?",
-            (stamp, limit),
+            (stamp, stamp, limit),
         ).fetchall()
     return [_monitor_row(row) for row in rows]
 
@@ -286,10 +290,11 @@ def claim_due_monitor(
     worker_id: str,
     lease_seconds: float = 60.0,
 ) -> WebMonitor | None:
-    """Atomically claim one due monitor by advancing next_run_at to a lease deadline.
+    """Atomically claim one due monitor with an explicit lease.
 
-    This prevents concurrent workers from picking the same due monitor. The caller
-    must finalize by calling release_monitor_claim() (or reschedule_monitor()).
+    ``next_run_at`` remains the schedule; ``lease_until``/``lease_owner`` prevent
+    duplicate concurrent processing. Caller must finalize with
+    ``release_monitor_claim()``.
     """
     if not worker_id.strip() or len(worker_id) > 128:
         raise ValueError("worker_id must be 1..128 chars")
@@ -301,17 +306,19 @@ def claim_due_monitor(
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute(
             "SELECT id FROM web_monitors WHERE enabled = 1 AND next_run_at <= ? "
+            "AND (lease_until IS NULL OR lease_until <= ?) "
             "ORDER BY next_run_at, id LIMIT 1",
-            (stamp,),
+            (stamp, stamp),
         ).fetchone()
         if row is None:
             connection.commit()
             return None
         monitor_id = int(row["id"])
         updated = connection.execute(
-            "UPDATE web_monitors SET next_run_at = ?, updated_at = ? "
-            "WHERE id = ? AND enabled = 1 AND next_run_at <= ?",
-            (lease_until, stamp, monitor_id, stamp),
+            "UPDATE web_monitors SET lease_until = ?, lease_owner = ?, updated_at = ? "
+            "WHERE id = ? AND enabled = 1 AND next_run_at <= ? "
+            "AND (lease_until IS NULL OR lease_until <= ?)",
+            (lease_until, worker_id, stamp, monitor_id, stamp, stamp),
         )
         if updated.rowcount != 1:
             connection.commit()
@@ -328,12 +335,34 @@ def claim_due_monitor(
         claimed = connection.execute(
             "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
             "expected_status_min, expected_status_max, max_bytes, max_redirects, headers_json, "
-            "content_hash_algo, next_run_at, last_status, created_at, updated_at "
+            "content_hash_algo, next_run_at, last_status, created_at, updated_at, lease_until, lease_owner "
             "FROM web_monitors WHERE id = ?",
             (monitor_id,),
         ).fetchone()
         connection.commit()
     return None if claimed is None else _monitor_row(claimed)
+
+
+def renew_monitor_lease(
+    database: Database,
+    *,
+    monitor_id: int,
+    worker_id: str,
+    lease_seconds: float = 60.0,
+    now: str | None = None,
+) -> bool:
+    if lease_seconds <= 0:
+        raise ValueError("lease_seconds must be positive")
+    stamp = timestamp(now)
+    lease_until = timestamp(datetime.fromisoformat(stamp) + timedelta(seconds=lease_seconds))
+    with database.connection() as connection:
+        cur = connection.execute(
+            "UPDATE web_monitors SET lease_until = ?, updated_at = ? "
+            "WHERE id = ? AND lease_owner = ? AND (lease_until IS NULL OR lease_until > ?)",
+            (lease_until, stamp, monitor_id, worker_id, stamp),
+        )
+        connection.commit()
+        return cur.rowcount == 1
 
 
 def release_monitor_claim(
@@ -343,18 +372,23 @@ def release_monitor_claim(
     next_run_at: str,
     now: str | None = None,
     last_status: str | None = None,
+    worker_id: str | None = None,
 ) -> WebMonitor | None:
     stamp = timestamp(now)
-    fields = ["next_run_at = ?", "updated_at = ?"]
+    fields = ["next_run_at = ?", "lease_until = NULL", "lease_owner = NULL", "updated_at = ?"]
     params: list[Any] = [next_run_at, stamp]
     if last_status is not None:
         if last_status not in _STATUSES:
             raise ValueError("invalid last_status")
         fields.append("last_status = ?")
         params.append(last_status)
+    where = "id = ?"
     params.append(monitor_id)
+    if worker_id is not None:
+        where += " AND (lease_owner = ? OR lease_owner IS NULL)"
+        params.append(worker_id)
     with database.connection() as connection:
-        connection.execute(f"UPDATE web_monitors SET {', '.join(fields)} WHERE id = ?", params)
+        connection.execute(f"UPDATE web_monitors SET {', '.join(fields)} WHERE {where}", params)
         connection.commit()
     return load_monitor(database, monitor_id)
 
@@ -634,3 +668,22 @@ def web_monitoring_counts(database: Database) -> dict[str, int]:
         checks = int(connection.execute("SELECT COUNT(*) FROM web_checks").fetchone()[0])
         findings = int(connection.execute("SELECT COUNT(*) FROM web_findings").fetchone()[0])
     return {"monitors": monitors, "due_monitors": due, "checks": checks, "findings": findings}
+
+
+def recover_expired_monitor_leases(database: Database, *, now: str | None = None) -> int:
+    stamp = timestamp(now)
+    with database.connection() as connection:
+        cur = connection.execute(
+            "UPDATE web_monitors SET lease_until = NULL, lease_owner = NULL, updated_at = ? "
+            "WHERE lease_until IS NOT NULL AND lease_until <= ?",
+            (stamp, stamp),
+        )
+        if cur.rowcount:
+            connection.execute(
+                "INSERT INTO web_audit (monitor_id, outcome, detail, created_at) "
+                "SELECT id, 'lease_recovered', 'expired lease cleared', ? FROM web_monitors "
+                "WHERE updated_at = ? AND lease_until IS NULL AND lease_owner IS NULL",
+                (stamp, stamp),
+            )
+        connection.commit()
+        return int(cur.rowcount or 0)

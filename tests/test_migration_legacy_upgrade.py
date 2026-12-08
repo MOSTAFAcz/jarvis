@@ -66,12 +66,12 @@ def test_upgrade_legacy_db_to_phase2_schema(tmp_path: Path) -> None:
     con = db.connect()
     try:
         assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert current_version(con) == 8
+        assert current_version(con) == 9
         phase = con.execute(
             "SELECT value FROM app_meta WHERE key='schema_phase'"
         ).fetchone()
         assert phase is not None
-        assert str(phase[0]) == "8"
+        assert str(phase[0]) == "9"
         app_meta = dict(con.execute("select key,value from app_meta").fetchall())
         assert app_meta.get("initialized_by") == "jarvis-phase-1"
         tables = {

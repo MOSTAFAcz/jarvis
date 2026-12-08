@@ -68,7 +68,7 @@ def test_migration_007_to_008_preserves_data(settings) -> None:
 
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 8
+        assert current_version(connection) == 9
         assert connection.execute("SELECT COUNT(*) FROM github_events").fetchone()[0] == 1
         tables = {
             row[0]
@@ -224,7 +224,10 @@ def test_due_monitor_selection_and_claim(settings) -> None:
         database, now="2026-12-08T00:10:00+00:00", worker_id="w1", lease_seconds=60
     )
     assert claimed is not None and claimed.id == due.id
-    assert claimed.next_run_at > "2026-12-08T00:10:00+00:00"
+    # schedule remains the planned time; lease is tracked separately
+    assert claimed.next_run_at == "2026-12-08T00:00:00+00:00"
+    assert claimed.lease_owner == "w1"
+    assert claimed.lease_until is not None
     assert (
         repo.claim_due_monitor(
             database, now="2026-12-08T00:10:30+00:00", worker_id="w2", lease_seconds=60
@@ -307,3 +310,98 @@ def test_failed_transaction_rolls_back(settings) -> None:
             connection.commit()
     after, _ = repo.list_monitors(database)
     assert len(after) == len(before)
+
+
+def test_migration_008_to_009_preserves_monitor_data(settings) -> None:
+    database = Database(settings.db_path)
+    database.initialize()
+    stamp = "2026-12-08T00:00:00+00:00"
+    with database.connection() as connection:
+        connection.execute(
+            "INSERT INTO web_monitors (name,url,enabled,mode,selector,interval_seconds,timeout_seconds,"
+            "expected_status_min,expected_status_max,max_bytes,max_redirects,headers_json,content_hash_algo,"
+            "next_run_at,last_status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("x","https://example.com",1,"availability",None,60,10.0,200,299,1,0,"{}","sha256",stamp,"unknown",stamp,stamp),
+        )
+        # simulate post-008 schema (table lacks lease columns before 009)
+        connection.execute("DROP TABLE web_audit")
+        connection.execute("DROP TABLE web_findings")
+        connection.execute("DROP TABLE web_checks")
+        connection.execute("DROP TABLE web_monitor_state")
+        connection.execute("ALTER TABLE web_monitors RENAME TO web_monitors_old")
+        connection.execute("""
+CREATE TABLE web_monitors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    mode TEXT NOT NULL CHECK (mode IN ('availability', 'content', 'selector')),
+    selector TEXT,
+    interval_seconds INTEGER NOT NULL CHECK (interval_seconds >= 60),
+    timeout_seconds REAL NOT NULL CHECK (timeout_seconds > 0),
+    expected_status_min INTEGER NOT NULL DEFAULT 200 CHECK (expected_status_min BETWEEN 100 AND 599),
+    expected_status_max INTEGER NOT NULL DEFAULT 299 CHECK (expected_status_max BETWEEN 100 AND 599),
+    max_bytes INTEGER NOT NULL CHECK (max_bytes >= 1),
+    max_redirects INTEGER NOT NULL CHECK (max_redirects BETWEEN 0 AND 10),
+    headers_json TEXT NOT NULL DEFAULT '{}',
+    content_hash_algo TEXT NOT NULL DEFAULT 'sha256' CHECK (content_hash_algo = 'sha256'),
+    next_run_at TEXT NOT NULL,
+    last_status TEXT NOT NULL DEFAULT 'unknown' CHECK (last_status IN ('unknown', 'up', 'down', 'changed', 'blocked')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (expected_status_min <= expected_status_max),
+    CHECK (json_valid(headers_json))
+)
+""")
+        connection.execute(
+            "INSERT INTO web_monitors (id,name,url,enabled,mode,selector,interval_seconds,timeout_seconds,"
+            "expected_status_min,expected_status_max,max_bytes,max_redirects,headers_json,content_hash_algo,"
+            "next_run_at,last_status,created_at,updated_at) "
+            "SELECT id,name,url,enabled,mode,selector,interval_seconds,timeout_seconds,expected_status_min,"
+            "expected_status_max,max_bytes,max_redirects,headers_json,content_hash_algo,next_run_at,last_status,"
+            "created_at,updated_at FROM web_monitors_old"
+        )
+        connection.execute("DROP TABLE web_monitors_old")
+        connection.execute("PRAGMA user_version = 8")
+        connection.execute("UPDATE app_meta SET value='8' WHERE key='schema_phase'")
+        connection.commit()
+    database.initialize()
+    with database.connection() as connection:
+        assert current_version(connection) == 9
+        cols = {row[1] for row in connection.execute("PRAGMA table_info(web_monitors)")}
+        assert {"lease_until", "lease_owner"} <= cols
+        row = connection.execute("SELECT name, lease_until, lease_owner FROM web_monitors").fetchone()
+        assert row["name"] == "x"
+        assert row["lease_until"] is None
+
+def test_claim_renew_release_and_recovery(settings) -> None:
+    database = Database(settings.db_path)
+    database.initialize()
+    mon = repo.create_monitor(database, _monitor(next_run_at="2026-12-08T00:00:00+00:00"))
+    claimed = repo.claim_due_monitor(database, now="2026-12-08T00:00:00+00:00", worker_id="w1", lease_seconds=30)
+    assert claimed is not None
+    # renew
+    ok = repo.renew_monitor_lease(database, monitor_id=mon.id, worker_id="w1", lease_seconds=30, now="2026-12-08T00:00:10+00:00")
+    assert ok is True
+    # wrong worker cannot renew
+    assert repo.renew_monitor_lease(database, monitor_id=mon.id, worker_id="w2", lease_seconds=30, now="2026-12-08T00:00:10+00:00") is False
+    # release
+    repo.release_monitor_claim(database, monitor_id=mon.id, next_run_at="2026-12-08T00:05:00+00:00", now="2026-12-08T00:00:20+00:00", last_status="up", worker_id="w1")
+    loaded = repo.load_monitor(database, mon.id)
+    assert loaded.lease_until is None
+    assert loaded.lease_owner is None
+    assert loaded.next_run_at == "2026-12-08T00:05:00+00:00"
+
+def test_expired_lease_recovered(settings) -> None:
+    database = Database(settings.db_path)
+    database.initialize()
+    mon = repo.create_monitor(database, _monitor(next_run_at="2026-12-08T00:00:00+00:00"))
+    claimed = repo.claim_due_monitor(database, now="2026-12-08T00:00:00+00:00", worker_id="w1", lease_seconds=30)
+    assert claimed is not None
+    # expired lease makes it claimable by recovery path? list_due monitors requires lease expired and next_run_at due
+    # after claim, next_run_at unchanged; lease_until in future
+    assert repo.list_due_monitors(database, now="2026-12-08T00:00:10+00:00") == []
+    recovered = repo.recover_expired_monitor_leases(database, now="2026-12-08T00:01:00+00:00")
+    assert recovered == 1
+    due = repo.list_due_monitors(database, now="2026-12-08T00:01:00+00:00")
+    assert [m.id for m in due] == [mon.id]

@@ -25,6 +25,8 @@ class WebMonitor:
     last_status: str
     created_at: str
     updated_at: str
+    lease_until: str | None = None
+    lease_owner: str | None = None
 
 
 @dataclass(frozen=True)
