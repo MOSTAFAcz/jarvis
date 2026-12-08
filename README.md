@@ -1,8 +1,8 @@
-# JARVIS – Phase 2 Development
+# JARVIS – Local Development (M7–M8.2.5)
 
-JARVIS is a personal monitoring assistant designed for a Raspberry Pi 5. This branch contains the Phase 1 foundation plus local Phase 2 work for GitHub webhook ingestion, a durable queue, a background worker, read-only context fetching and read-only administrative endpoints.
+JARVIS is a personal monitoring assistant designed for a Raspberry Pi 5. This branch contains the Phase 1/Phase 2 foundation plus local M7–M8.2.5 work: GitHub webhook ingestion, a durable queue, a background worker, read-only context fetching, local AI incident analysis, a notification outbox and an outbound-only Discord text bot.
 
-GitHub support is disabled by default. Telegram, AI, monitoring, repair functionality and M6 runtime work are not implemented. M6.1 prepared local production-deployment documentation only; Pi deployment has not been executed.
+GitHub support, AI analysis and Discord are disabled by default. GitHub monitoring and local AI incident analysis are implemented in code; web/server/network monitoring, repair automation, Telegram and M6 runtime work are not implemented. M6.1 prepared deployment documentation only, and M7–M8.2.5 added the incident-analysis and notification code locally; Pi deployment has not been executed.
 
 ## Requirements
 
@@ -103,11 +103,11 @@ Graceful shutdown and cancellation release a running job back to `queued` withou
 
 ## Database
 
-The SQLite file is created on startup at `JARVIS_DB_PATH` (default `data/jarvis.db`). Migrations live in `src/jarvis/database/migrations` and are applied once, tracked by SQLite's `user_version`. Running startup twice is safe. Phase 2 added durable webhook events, jobs and audit tables, queue lease columns, and indexes for claim, audit-filter and duplicate-delivery queries. M7 adds local incident-analysis persistence in `github_incident_analyses`. M8.1 adds the notification outbox, delivery records and audit tables. M8.2 adds a separate outbound-only Discord process that reads the same outbox. M8.2.1 adds leased atomic delivery claims, guarded acknowledgements, persistent command cursors and best-effort Discord reconciliation; exactly-once delivery is not guaranteed. The current schema version is 7.
+The SQLite file is created on startup at `JARVIS_DB_PATH` (default `data/jarvis.db`). Migrations live in `src/jarvis/database/migrations` and are applied once, tracked by SQLite's `user_version`. Running startup twice is safe. Phase 2 added durable webhook events, jobs and audit tables, queue lease columns, and indexes for claim, audit-filter and duplicate-delivery queries. M7 adds local incident-analysis persistence in `github_incident_analyses`. M8.1 adds the notification outbox, delivery records and audit tables. M8.2 adds a separate outbound-only Discord process that reads the same outbox. M8.2.1 adds leased atomic delivery claims, guarded acknowledgements, persistent command cursors and best-effort Discord reconciliation; exactly-once delivery is not guaranteed. The current schema version is 7, and M8.2.5 reliability hardening is included in the code and tests.
 
 ## Deployment (template only)
 
-`deploy/` contains systemd units, example environment files, a hardened deployment script and `deploy/README.md` with the M6.1/M7 compatibility, backup, migration, rollback, secret and stability plans. The Discord bot is a separate process with its own environment file; its token is never part of the API configuration. These are templates and have not been executed for Phase 2, M6.1, M7, or M8.2:
+`deploy/` contains systemd units, example environment files, a hardened deployment script and `deploy/README.md` with compatibility, backup, migration, rollback, secret and stability plans for the current M7–M8.2.5 code. The Discord bot is a separate process with its own environment file; its token is never part of the API configuration. These are templates and have not been executed for Phase 2, M6.1, M7, M8.2, M8.2.1 or M8.2.5:
 
 - Application: `/opt/jarvis`
 - Persistent data: `/var/lib/jarvis`
@@ -116,7 +116,7 @@ The SQLite file is created on startup at `JARVIS_DB_PATH` (default `data/jarvis.
 Before using them on the Pi:
 
 1. Install Debian 13 with Python 3.13, `python3-venv`, `python3-pip`, `rsync`, `tar` and `curl`. The script verifies these prerequisites but does not apt-install them.
-2. Create the `jarvis` system user, make `/opt/jarvis` writable by it and confirm the SSH account can run `sudo` non-interactively.
+2. Create the `jarvis` system user, make `/opt/jarvis` writable by it and confirm the SSH account can answer interactive `sudo` prompts through a TTY (`ssh -t`); the deploy script does not use `sudo -n` or passwordless sudo.
 3. Copy `config/config.example.toml` to `/etc/jarvis/config.toml` and `deploy/jarvis.env.example` to `/etc/jarvis/jarvis.env`.
 4. Set both files to `root:jarvis` with mode `0640` so the service user can read them.
 5. Run `PI_HOST=<operator-provided-host> JARVIS_DEPLOY_CONFIRM=DEPLOY ./deploy/deploy.sh`.
@@ -130,7 +130,7 @@ No credentials are included; secrets belong only in the protected environment fi
 - No credentials, tokens or keys are included in this repository.
 - `.gitignore` excludes environment files, keys, databases, virtual environments and caches.
 - The systemd unit uses a dedicated user and restricts write access to the data directory.
-- The API accepts only loopback bind IPs; external access is not part of Phase 1 or Phase 2.
+- The API accepts only loopback bind IPs; external access is not part of the supported local or deployment setup.
 - Uvicorn proxy-header rewriting is disabled so the local-admin check uses the real socket peer.
 - Admin endpoints use the peer address only, reject `Forwarded`, `X-Forwarded-*`, `X-Real-IP` and are hidden from OpenAPI/docs.
 - GitHub API calls are GET-only except installation token creation, origin-checked and restricted to a fixed set of read-only endpoints. Cross-origin redirects are rejected.
@@ -176,7 +176,7 @@ These are development-host measurements, not Pi performance guarantees. Migratio
 - The service accepts only loopback bind addresses and is not a public webhook receiver.
 - Real GitHub webhook delivery requires an explicit, separately approved exposure plan; this branch does not create one.
 
-## Manual checklist before M6
+## Manual checklist before Pi deployment
 
 1. Run the full test suite, integration suite, Ruff and `git diff --check` on a clean tree.
 2. Confirm GitHub support remains disabled in the default configuration and no secret values are committed.
@@ -187,4 +187,4 @@ These are development-host measurements, not Pi performance guarantees. Migratio
 7. Start the app on loopback and check `/health`, `/status` and `/github/admin/status`.
 8. Exercise only local signed fixtures unless real GitHub access has been explicitly approved.
 9. Confirm admin responses and logs contain no tokens, JWTs, private keys or webhook payload bodies.
-10. Verify the final branch is pushed and the remote HEAD matches the local commit before starting M6.
+10. Record the final local commit and confirm any remote state only after separate approval; do not push without explicit authorization.

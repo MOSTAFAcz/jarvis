@@ -1,6 +1,6 @@
-# M7 Production Preparation
+# M7–M8.2.5 Production Preparation
 
-This directory contains deployment templates only. M7 release candidate preparation did not contact, inspect or modify the Raspberry Pi and did not configure real GitHub credentials.
+This directory contains deployment templates only. Local M7–M8.2.5 preparation did not contact, inspect or modify the Raspberry Pi and did not configure real GitHub or Discord credentials.
 
 ## Scope and assumptions
 
@@ -60,7 +60,7 @@ Changes made (M6.1.9 hardening):
 - Accepts `/opt/jarvis` and `/var/lib/jarvis` ownership `jarvis:jarvis` with mode `750` **or** `755` (matches observed Pi baseline in M6.1.6) but documents preferred target state separately.
 - Stops the service, then **verifies** it is inactive (and in not-failed state). If still active or failed, deployment **aborts** before backup/migration. Best-effort check: warns/errors if DB files under `/var/lib/jarvis` appear held by other processes when `fuser` is available.
 - Creates a timestamped backup (dir `0700`, files `0600`) including the full `/opt/jarvis` tree (including `.venv`) plus `/etc/jarvis`, `/var/lib/jarvis`, and the systemd unit when present; writes/verifies `predeploy.tar.gz.sha256` (fails if mismatch). Backup may contain secrets in `etc/jarvis` (e.g. `jarvis.env`, configs); store/copy off-Pi securely.
-- Stages a new release in `/opt/jarvis.next-<timestamp>`, installs deps with `--only-binary=:all:`, verifies import, runs migration/validation against the live DB using that staged environment (**DB may be migrated at this point**), then swaps `/opt/jarvis` with a preserved `/opt/jarvis.prev-<timestamp>` (non-atomic across power loss).
+- Stages a new release in `/opt/jarvis.next-<timestamp>`, installs deps with `--prefer-binary` (wheel-compatibility evidence was collected separately with `--only-binary=:all:`; the current script intentionally permits a source fallback), verifies import, runs migration/validation against the live DB using that staged environment (**DB may be migrated at this point**), then swaps `/opt/jarvis` with a preserved `/opt/jarvis.prev-<timestamp>` (non-atomic across power loss).
 - Installs the unit from the promoted release, enables/starts the service, verifies `systemctl is-active`, `/health`, `/status`.
 - On failure, attempts best-effort unit restore (if a unit backup existed) and removes staging dir when possible; leaves service stopped with guidance to follow rollback.
 
@@ -76,7 +76,7 @@ Recorded facts (authoritative for planning until re-checked on-device):
 | `/var/lib/jarvis` | `jarvis:jarvis`, mode **755** (script preflight accepts **750 or 755**) |
 | `/etc/jarvis` | `root:jarvis`, mode **750** (directory listing observed) |
 | `/etc/systemd/system/jarvis.service` (live) | `root:root`, mode **644** (template is deployed by script as `0644`) |
-| `sudo -n true` | **Fails** (password required) on that host at inspection time |
+| `sudo -n true` | **Fails** (password required) at historical inspection; the current script does not use it |
 | `sqlite3` CLI | Absent; Python `sqlite3` works |
 
 **Compatibility matrix (current state vs deploy script expectations):**
@@ -88,13 +88,13 @@ Recorded facts (authoritative for planning until re-checked on-device):
 | Python 3.13 + ensurepip | Yes | 3.13.5 present | OK (verify at deploy time) |
 | `jarvis` user/group | present | present | OK |
 | tools rsync/tar/curl | present | present | OK |
-| passwordless sudo (`sudo -n true`) | required | not available | **Blocker for scripted non-interactive run** |
+| non-interactive sudo (`sudo -n true`) | not required by current script | not available historically | Not a blocker for an interactive operator deploy |
 | `/opt/jarvis` owner/mode | jarvis:jarvis 750 | jarvis:jarvis **755** | **Accepted by updated script (750 or 755)**; prefer tightening later with approval |
 | `/var/lib/jarvis` owner/mode | jarvis:jarvis 750 | jarvis:jarvis **755** | **Accepted by updated script (750 or 755)** |
 | `/etc/jarvis` readable by `jarvis` for env/config files | required | env/config files observed `jarvis`-readable per notes | Must verify modes (e.g. `0640`) at deploy time |
 | systemd unit overwrite | installs template `0644` | live was `644 root:root` (observed) | Script will replace with template; backup taken |
 
-**Not validated here:** live `pip --only-binary=:all:` install success for locked deps on Pi, full `deploy.sh` run, service behavior after swap on real hardware.
+**Not validated here:** live install success for locked deps on Pi (wheel evidence used `--only-binary=:all:`; the script now uses `--prefer-binary`), full `deploy.sh` run, service behavior after swap on real hardware.
 
 ## Sudo strategy (interactive, secure)
 
@@ -219,9 +219,9 @@ PI_HOST=<operator-provided-host> JARVIS_DEPLOY_CONFIRM=DEPLOY JARVIS_DISCORD_STA
 - Any other value is rejected before preflight checks and before any SSH operation.
 - If deployment fails after a backup exists, rollback restores the exact pre-deployment `enabled`/`active` state of both services, including Discord.
 
-### Supported legacy upgrade path to M7 (M6.1.8 validated through schema 4)
+### Supported legacy upgrade path to schema 7 (M6.1.8 validated through schema 4)
 
-This is the upgrade path described here for moving the observed production-era Phase 1 or Phase 2 database to the current M7 schema.
+This is the upgrade path described here for moving the observed production-era Phase 1 or Phase 2 database to the current schema 7.
 
 **Exact legacy starting state (observed on Pi backup `/home/jarvis/backups/jarvis-m6/20261119T184727Z/jarvis.db.backup`, verified locally):**
 
@@ -237,7 +237,7 @@ This is the upgrade path described here for moving the observed production-era P
 
 - The application uses `Database.initialize()` / `jarvis.database.migrator.migrate()` which applies SQL migration files in order by numeric prefix when `target > PRAGMA user_version`. Migration files are applied in transactions per file: on success the file’s changes are committed and `PRAGMA user_version` is advanced to that target; on failure the transaction is rolled back and the error is raised (earlier successfully committed migration files remain applied).
 - Migrations in this branch: `001_init.sql` (user_version becomes 1 after apply by migrator), `002_github.sql` (creates GitHub tables/indexes, sets `app_meta.schema_phase='2'`), `003_queue_lease.sql` (adds lease columns/indexes, sets `schema_phase='3'`), `004_queue_indexes.sql` (adds indexes, sets `schema_phase='4'`), `005_incident_analysis.sql` (creates incident-analysis table/indexes, sets `schema_phase='5'`), `006_notifications.sql` (creates notification outbox/delivery/audit tables, sets `schema_phase='6'`), `007_discord_hardening.sql` (adds leased delivery claims and persistent Discord command cursors, sets `schema_phase='7'`).
-- `deploy/deploy.sh` stops `jarvis.service` and any installed `jarvis-discord.service`, creates a timestamped backup (including the DB) **before** running the migration validation step, then runs a validation using the new code environment (`.venv.next`) that calls `Database.initialize()` against the live DB and asserts the final state below. **This means the live database may be migrated to the current M8.2.1 schema during that validation step, before the new application virtualenv is promoted and before the units are installed/enabled in the final swap sequence.** If a later deployment step fails after migration has succeeded, the on-disk DB can already be at schema version 7 while the running/installed application code is still an older version — that is an unsupported mixed state.
+- `deploy/deploy.sh` stops `jarvis.service` and any installed `jarvis-discord.service`, creates a timestamped backup (including the DB) **before** running the migration validation step, then runs a validation using the staged new code environment (`.venv.next-<timestamp>`) that calls `Database.initialize()` against the live DB and asserts the final state below. **This means the live database may be migrated to the current M8.2.5 schema during that validation step, before the new application virtualenv is promoted and before the units are installed/enabled in the final swap sequence.** If a later deployment step fails after migration has succeeded, the on-disk DB can already be at schema version 7 while the running/installed application code is still an older version — that is an unsupported mixed state.
 
 **Final expected schema state after a successful upgrade:**
 
@@ -356,7 +356,7 @@ sudo systemctl daemon-reload
 
 After rollback, verify `systemctl is-active jarvis`, `/health`, `/status`, and DB consistency with restored code.
 
-## M6.1.9 notes (this change set)
+## M6.1.9 notes (historical change set)
 
 - `deploy/deploy.sh` stages releases under `/opt/jarvis.next-<timestamp>` and promotes by swapping to `/opt/jarvis`, keeping the previous tree at `/opt/jarvis.prev-<timestamp>` for operator reference (backup tar remains authoritative).
 - Ownership/mode preflight accepts `755` in addition to `750` for `/opt/jarvis` and `/var/lib/jarvis` to match observed Pi baselines; tightening remains a separate approved hardening step.
@@ -420,9 +420,9 @@ Exit criteria:
 - Backup restore or rollback procedure has been reviewed by the operator.
 - GitHub enablement test passes before using any real repository.
 
-## Remaining blockers before M6.2
+## Remaining blockers before production deployment / M6.2 follow-up
 
-- Explicit user approval to start M6.2.
+- Explicit user approval before any Pi deployment or M6.2 follow-up.
 - On-device confirmation of OS release, architecture and Python version.
 - Operator-provisioned service user, `/etc/jarvis` files and private key with correct ownership and permissions.
 - Approved webhook exposure plan; the current application is loopback-only.
@@ -430,4 +430,4 @@ Exit criteria:
 - Independent backup copied off the Pi and checksum verified.
 - Operator review and acceptance of the corrected deployment script after the final safety findings.
 - Operator acceptance of this deployment, verification and rollback plan.
-- No permission to perform any of those actions was granted during M6.1.
+- No permission to perform any of those actions was granted during the local preparation.
