@@ -90,7 +90,14 @@ class WebMonitorWorker:
         logger.info("event=web_monitor.worker.started worker_id=%s", self.worker_id)
         try:
             while not self._stop.is_set():
+                acquired = False
                 try:
+                    await self._semaphore.acquire()
+                    acquired = True
+                    if self._stop.is_set():
+                        self._semaphore.release()
+                        acquired = False
+                        break
                     await asyncio.to_thread(repo.recover_expired_monitor_leases, self.database)
                     claimed = await asyncio.to_thread(
                         repo.claim_due_monitor,
@@ -99,6 +106,8 @@ class WebMonitorWorker:
                         lease_seconds=self.config.lease_seconds,
                     )
                     if claimed is None:
+                        self._semaphore.release()
+                        acquired = False
                         await self._sleep()
                         continue
                     task = asyncio.create_task(
@@ -106,10 +115,20 @@ class WebMonitorWorker:
                         name=f"web-monitor-check-{claimed.id}",
                     )
                     self._inflight.add(task)
-                    task.add_done_callback(self._inflight.discard)
+
+                    def _done(t: asyncio.Task[None]) -> None:
+                        self._inflight.discard(t)
+                        self._semaphore.release()
+
+                    task.add_done_callback(_done)
+                    acquired = False
                 except asyncio.CancelledError:
+                    if acquired:
+                        self._semaphore.release()
                     raise
                 except Exception:
+                    if acquired:
+                        self._semaphore.release()
                     logger.exception(
                         "event=web_monitor.worker.loop_error worker_id=%s", self.worker_id
                     )
@@ -124,37 +143,36 @@ class WebMonitorWorker:
             logger.info("event=web_monitor.worker.stopped worker_id=%s", self.worker_id)
 
     async def _handle_claimed(self, monitor_id: int) -> None:
-        async with self._semaphore:
-            heartbeat_stop = asyncio.Event()
-            heartbeat = asyncio.create_task(self._heartbeat(monitor_id, heartbeat_stop))
-            try:
-                await asyncio.wait_for(
-                    asyncio.to_thread(self._process_one, monitor_id),
-                    timeout=self.config.check_timeout_seconds,
-                )
-            except TimeoutError:
-                logger.warning(
-                    "event=web_monitor.worker.check_timeout worker_id=%s monitor_id=%s",
-                    self.worker_id,
-                    monitor_id,
-                )
-                with contextlib.suppress(Exception):
-                    await asyncio.to_thread(self._reschedule_after_error, monitor_id)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception(
-                    "event=web_monitor.worker.monitor_error worker_id=%s monitor_id=%s",
-                    self.worker_id,
-                    monitor_id,
-                )
-                with contextlib.suppress(Exception):
-                    await asyncio.to_thread(self._reschedule_after_error, monitor_id)
-            finally:
-                heartbeat_stop.set()
-                heartbeat.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await heartbeat
+        heartbeat_stop = asyncio.Event()
+        heartbeat = asyncio.create_task(self._heartbeat(monitor_id, heartbeat_stop))
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self._process_one, monitor_id),
+                timeout=self.config.check_timeout_seconds,
+            )
+        except TimeoutError:
+            logger.warning(
+                "event=web_monitor.worker.check_timeout worker_id=%s monitor_id=%s",
+                self.worker_id,
+                monitor_id,
+            )
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._reschedule_after_error, monitor_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "event=web_monitor.worker.monitor_error worker_id=%s monitor_id=%s",
+                self.worker_id,
+                monitor_id,
+            )
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._reschedule_after_error, monitor_id)
+        finally:
+            heartbeat_stop.set()
+            heartbeat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat
 
     async def _heartbeat(self, monitor_id: int, stop_event: asyncio.Event) -> None:
         interval = max(5.0, min(30.0, self.config.lease_seconds / 3))
