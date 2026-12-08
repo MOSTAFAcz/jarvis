@@ -175,6 +175,14 @@ def process_monitor(
         now=finished,
     )
 
+    if not repo.monitor_lease_owned(database, monitor_id=int(monitor.id), worker_id=worker_id, now=finished):
+        logger.warning(
+            "event=web_monitor.lease_lost monitor_id=%s worker_id=%s outcome=discard_results",
+            monitor.id,
+            worker_id,
+        )
+        return
+
     check = repo.save_check(
         database,
         WebCheck(
@@ -274,7 +282,7 @@ def process_monitor(
     else:
         delay = max(int(monitor.interval_seconds), 60)
     next_run_at = _add_seconds(finished, delay)
-    repo.release_monitor_claim(
+    released = repo.release_monitor_claim(
         database,
         monitor_id=int(monitor.id),
         next_run_at=next_run_at,
@@ -282,6 +290,8 @@ def process_monitor(
         last_status=evaluation.last_status,
         worker_id=worker_id,
     )
+    if released is None or released.lease_owner is not None:
+        logger.warning("event=web_monitor.release_not_owned monitor_id=%s worker_id=%s", monitor.id, worker_id)
     repo.insert_audit(
         database,
         monitor_id=int(monitor.id),

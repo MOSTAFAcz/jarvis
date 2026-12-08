@@ -40,7 +40,7 @@ def _setup(settings, monkeypatch, *, body: bytes = b"<p>hello</p>", status: int 
     db.initialize()
     monitor = repo.create_monitor(db, _monitor())
     claimed = repo.claim_due_monitor(
-        db, now="2026-12-08T00:00:00+00:00", worker_id="w1", lease_seconds=120
+        db, now="2026-12-08T00:00:00+00:00", worker_id="w1", lease_seconds=3600
     )
     assert claimed is not None
 
@@ -98,7 +98,7 @@ def test_pipeline_unchanged_page_no_finding(settings, monkeypatch) -> None:
     pipeline.process_monitor(db, monitor, worker_id="w1", notifier=notifier)
     monitor2 = repo.load_monitor(db, monitor.id)
     claimed = repo.claim_due_monitor(
-        db, now=monitor2.next_run_at, worker_id="w1", lease_seconds=120
+        db, now=monitor2.next_run_at, worker_id="w1", lease_seconds=3600
     )
     assert claimed is not None
     pipeline.process_monitor(db, monitor2, worker_id="w1", notifier=notifier)
@@ -113,7 +113,7 @@ def test_pipeline_changed_page_creates_finding_and_outbox(settings, monkeypatch)
     pipeline.process_monitor(db, monitor, worker_id="w1", notifier=notifier)
 
     monitor2 = repo.load_monitor(db, monitor.id)
-    repo.claim_due_monitor(db, now=monitor2.next_run_at, worker_id="w1", lease_seconds=120)
+    repo.claim_due_monitor(db, now=monitor2.next_run_at, worker_id="w1", lease_seconds=3600)
 
     def changed(url, **kwargs):
         body = b"<p>two</p>"
@@ -174,7 +174,7 @@ def test_pipeline_idempotent_no_duplicate_finding_on_repeated_processing(setting
     monitor2 = repo.load_monitor(db, monitor.id)
     # set due again for test
     repo.release_monitor_claim(db, monitor_id=monitor.id, next_run_at="2026-12-08T00:10:00+00:00", now="2026-12-08T00:10:00+00:00", last_status="up", worker_id="w1")
-    repo.claim_due_monitor(db, now="2026-12-08T00:10:00+00:00", worker_id="w1", lease_seconds=120)
+    repo.claim_due_monitor(db, now="2026-12-08T00:10:00+00:00", worker_id="w1", lease_seconds=3600)
 
     def changed(url, **kwargs):
         body = b"<p>two</p>"
@@ -185,7 +185,7 @@ def test_pipeline_idempotent_no_duplicate_finding_on_repeated_processing(setting
     # process again with same changed content/state should not duplicate finding/notification
     monitor3 = repo.load_monitor(db, monitor.id)
     repo.release_monitor_claim(db, monitor_id=monitor.id, next_run_at="2026-12-08T00:20:00+00:00", now="2026-12-08T00:20:00+00:00", last_status=monitor3.last_status, worker_id="w1")
-    repo.claim_due_monitor(db, now="2026-12-08T00:20:00+00:00", worker_id="w1", lease_seconds=120)
+    repo.claim_due_monitor(db, now="2026-12-08T00:20:00+00:00", worker_id="w1", lease_seconds=3600)
     pipeline.process_monitor(db, monitor3, worker_id="w1", notifier=notifier)
 
     findings, ftotal = repo.list_findings(db, monitor_id=monitor.id)

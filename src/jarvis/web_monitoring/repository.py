@@ -343,6 +343,19 @@ def claim_due_monitor(
     return None if claimed is None else _monitor_row(claimed)
 
 
+def monitor_lease_owned(
+    database: Database, *, monitor_id: int, worker_id: str, now: str | None = None
+) -> bool:
+    stamp = timestamp(now)
+    with database.connection() as connection:
+        row = connection.execute(
+            "SELECT 1 FROM web_monitors WHERE id = ? AND lease_owner = ? "
+            "AND lease_until IS NOT NULL AND lease_until > ?",
+            (monitor_id, worker_id, stamp),
+        ).fetchone()
+    return row is not None
+
+
 def renew_monitor_lease(
     database: Database,
     *,
@@ -703,3 +716,29 @@ def recover_expired_monitor_leases(database: Database, *, now: str | None = None
             )
         connection.commit()
         return int(cur.rowcount or 0)
+
+
+def retention_cleanup_web_monitoring(
+    database: Database, *, older_than_days: int = 90, now: str | None = None
+) -> dict[str, int]:
+    if older_than_days < 1:
+        raise ValueError("older_than_days must be >= 1")
+    stamp = timestamp(now)
+    cutoff = timestamp(datetime.fromisoformat(stamp) - timedelta(days=older_than_days))
+    with database.connection() as connection:
+        # Only delete old findings that have already been notified. Never touch audit/monitors/state.
+        finding_cur = connection.execute(
+            "DELETE FROM web_findings WHERE created_at < ? AND notified_at IS NOT NULL",
+            (cutoff,),
+        )
+        # Only delete old checks not referenced by any remaining finding.
+        check_cur = connection.execute(
+            "DELETE FROM web_checks WHERE finished_at < ? AND id NOT IN ("
+            "SELECT check_id FROM web_findings WHERE check_id IS NOT NULL)",
+            (cutoff,),
+        )
+        connection.commit()
+        return {
+            "web_findings_deleted": int(finding_cur.rowcount or 0),
+            "web_checks_deleted": int(check_cur.rowcount or 0),
+        }

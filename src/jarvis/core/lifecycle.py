@@ -16,6 +16,7 @@ from jarvis.github.api import create_github_components
 from jarvis.github.handler import GitHubJobHandler
 from jarvis.github.worker import GitHubWorker
 from jarvis.notifications.service import NotificationEngine, OutboxOnlyAdapter
+from jarvis.web_monitoring.worker import WebMonitorWorker, WebMonitorWorkerConfig
 
 from .config import Settings
 from .logging import configure_logging, get_logger
@@ -30,11 +31,13 @@ async def lifespan(app: FastAPI, settings: Settings) -> AsyncIterator[None]:
     app.state.settings = settings
     app.state.started_at = time.monotonic()
     app.state.worker = None
+    app.state.web_monitor_worker = None
     app.state.github_api = None
     app.state.incident_analyzer = None
     app.state.notification_engine = None
 
     worker: GitHubWorker | None = None
+    web_worker: WebMonitorWorker | None = None
     analyzer: IncidentAnalyzer | None = None
     notifier: NotificationEngine | None = None
     try:
@@ -63,10 +66,34 @@ async def lifespan(app: FastAPI, settings: Settings) -> AsyncIterator[None]:
             app.state.incident_analyzer = analyzer
             app.state.notification_engine = notifier
             logger.info("event=github.worker.enabled worker_id=%s", worker.worker_id)
+        if settings.web_monitoring_enabled and settings.web_monitoring_worker_enabled:
+            if notifier is None:
+                notifier = NotificationEngine(database, adapters=[OutboxOnlyAdapter("discord")])
+                app.state.notification_engine = notifier
+            web_worker = WebMonitorWorker(
+                database,
+                notifier=notifier,
+                config=WebMonitorWorkerConfig(
+                    poll_seconds=settings.web_monitoring_poll_seconds,
+                    lease_seconds=settings.web_monitoring_lease_seconds,
+                    max_concurrency=settings.web_monitoring_max_concurrency,
+                    max_attempts=settings.web_monitoring_max_attempts,
+                ),
+            )
+            try:
+                await web_worker.start()
+            except Exception:
+                await web_worker.stop()
+                raise
+            app.state.web_monitor_worker = web_worker
+            logger.info("event=web_monitor.worker.enabled worker_id=%s", web_worker.worker_id)
         yield
     finally:
+        if web_worker is not None:
+            await web_worker.stop()
         if worker is not None:
             await worker.stop()
+        app.state.web_monitor_worker = None
         app.state.worker = None
         app.state.github_api = None
         app.state.incident_analyzer = None
