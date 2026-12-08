@@ -7,14 +7,14 @@ Poslední ověření: 2026-12-08.
 | Položka | Stav |
 |---|---|
 | Branch | `feature/m7-incident-analysis` |
-| Poslední kód/docs commit před tímto statusem | `5e0b01d` (`docs: correct project playbook through WP-09`) |
+| Poslední validovaný commit | `9f4c9fe` (`docs(status): record WP-09 release-candidate verification`); tento následný status refresh je pouze dokumentační |
 | Předchozí základ před WP-09 | `e7b1037` (`feat(retention): add disabled-by-default maintenance runner`) |
-| WP-09 commity | `1553adb`, `883fa09`, `7f67ea4`, `265a750`, `46dd2dc`, `410fe07`, `5e0b01d`; tento status je poslední dokumentační commit |
+| WP-09 commity | `1553adb`, `883fa09`, `7f67ea4`, `265a750`, `46dd2dc`, `410fe07`, `5e0b01d`, `9f4c9fe`; tento následný status refresh je dokumentační |
 | Push/merge | Žádný; vše je pouze lokálně commitnuté |
-| Pracovní strom | Po status commitu čistý; `PROJECT_STATUS.md` byl poslední necommitnutý soubor |
+| Pracovní strom | Po tomto status refreshi čistý |
 | Schema | 7 (`user_version=7`, `app_meta.schema_phase='7'`), bez nové migrace |
 | Lokální testy (pracovní strom) | `bash -n deploy/deploy.sh` OK; `.venv/bin/ruff check .` OK; `git diff --check` OK; `pytest --override-ini addopts=` → **403 passed, 1 warning**, 133.63s, exit **0** |
-| Čistý checkout (git archive `5e0b01d`) | Import `jarvis` a `jarvis.main` OK z čistého `src`; collect **403 tests**; plná sada **403 passed, 1 warning**, 131.80s, exit **0** |
+| Čistý checkout (git archive `9f4c9fe`) | Import `jarvis`, `jarvis.main` a retention runneru OK z čistého `src`; collect **403 tests**; plná sada **403 passed, 1 warning**, 131.93s, exit **0** |
 | Retenční import | `jarvis.maintenance.retention` import OK, hodnoty `180` a `90` |
 | Raspberry Pi | Tento release nenasazen; žádné SSH/Pi/deploy v tomto úkolu. Lokální WP-08 deployment rehearsal **50/50 PASS** |
 | Externí API | Žádné živé GitHub/Discord/Ollama volání |
