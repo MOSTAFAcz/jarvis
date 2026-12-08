@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -101,6 +102,30 @@ class StoppingBot:
 
     def close(self) -> None:
         self.closed = True
+
+
+class _FakeResponse:
+    def __init__(self, payload: object) -> None:
+        self.payload = payload
+
+    def read(self, size: int | None = None) -> bytes:
+        return json.dumps(self.payload).encode("utf-8")
+
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> bool:
+        return False
+
+
+class _FakeOpener:
+    def __init__(self, response: _FakeResponse) -> None:
+        self.response = response
+        self.requests: list[tuple[object, float | None]] = []
+
+    def open(self, request: object, timeout: float | None = None) -> _FakeResponse:
+        self.requests.append((request, timeout))
+        return self.response
 
 
 def _database(settings: Settings) -> Database:
@@ -421,6 +446,39 @@ def test_http_gateway_accepts_trusted_api_base_url() -> None:
         timeout_seconds=1.0,
     )
     assert "discord.com" in repr(gateway)
+
+
+def test_http_gateway_send_message_builds_expected_request() -> None:
+    gateway = HttpDiscordGateway(
+        "test-token-value",
+        api_base_url="https://discord.com/api/v10",
+        timeout_seconds=2.0,
+    )
+    gateway._opener = _FakeOpener(_FakeResponse({"id": 123}))
+    assert gateway.send_message("123456789", "hello") == "123"
+
+    request, timeout = gateway._opener.requests[0]
+    assert request.full_url == "https://discord.com/api/v10/channels/123456789/messages"
+    assert request.get_method() == "POST"
+    assert request.headers["Authorization"] == "Bot test-token-value"
+    assert json.loads(request.data) == {"content": "hello"}
+    assert timeout == 2.0
+
+
+def test_http_gateway_list_messages_builds_expected_query() -> None:
+    gateway = HttpDiscordGateway(
+        "test-token-value",
+        api_base_url="https://discord.com/api/v10",
+        timeout_seconds=2.0,
+    )
+    gateway._opener = _FakeOpener(_FakeResponse([]))
+    assert gateway.list_messages("123456789", after="10", before="20", limit=25) == []
+
+    request, _ = gateway._opener.requests[0]
+    assert request.full_url == (
+        "https://discord.com/api/v10/channels/123456789/messages?limit=25&after=10&before=20"
+    )
+    assert request.get_method() == "GET"
 
 
 def test_reconciliation_fails_closed_without_bot_user_id(settings: Settings) -> None:
