@@ -464,14 +464,14 @@ def test_deploy_executes_real_script_with_discord_policy(
     assert (sandbox / "etc/systemd/system/jarvis-discord.service").exists()
 
 
-def test_deploy_rolls_back_health_failure_with_migrations_001_to_007(tmp_path: Path) -> None:
+def test_deploy_rolls_back_health_failure_with_migrations_001_to_009(tmp_path: Path) -> None:
     result, sandbox, state = _run_deploy(
         tmp_path, discord_start="true", curl_fail_calls=61
     )
     combined = result.stdout + result.stderr
     assert result.returncode != 0
     assert "health/status checks failed" in combined
-    assert "rollback_verified db_version=7 phase=7" in combined
+    assert "rollback_verified db_version=9 phase=9" in combined
     assert "rollback mismatch: migrations" not in combined
     assert state["active"]["jarvis"] is True
     assert not list(sandbox.glob("opt/jarvis.next-*"))
@@ -486,7 +486,7 @@ def test_deploy_rolls_back_migration_failure(tmp_path: Path) -> None:
     combined = result.stdout + result.stderr
     assert result.returncode != 0
     assert "simulated migration failure" in combined
-    assert "rollback_verified db_version=7 phase=7" in combined
+    assert "rollback_verified db_version=9 phase=9" in combined
     assert state["active"]["jarvis"] is True
     assert not list(sandbox.glob("opt/jarvis.next-*"))
     assert not list(sandbox.glob("opt/jarvis.prev-*"))
@@ -550,7 +550,7 @@ def test_cleanup_continues_after_next_release_removal_fails(tmp_path: Path) -> N
     assert result.returncode != 0
     assert "simulated migration failure" in combined
     assert "cleanup failed:" in combined
-    assert "rollback_verified db_version=7 phase=7" in combined
+    assert "rollback_verified db_version=9 phase=9" in combined
     assert not list(sandbox.glob("opt/jarvis.next-*.upload"))
     assert not list(sandbox.glob("opt/jarvis.prev-*"))
     remaining = [
