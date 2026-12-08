@@ -625,12 +625,19 @@ def mark_finding_notified(database: Database, finding_id: int, *, now: str | Non
 
 
 def finding_exists(database: Database, *, monitor_id: int, dedupe_key: str) -> bool:
+    return load_finding_by_dedupe(database, monitor_id=monitor_id, dedupe_key=dedupe_key) is not None
+
+
+def load_finding_by_dedupe(
+    database: Database, *, monitor_id: int, dedupe_key: str
+) -> WebFinding | None:
     with database.connection() as connection:
         row = connection.execute(
-            "SELECT 1 FROM web_findings WHERE monitor_id = ? AND dedupe_key = ? LIMIT 1",
+            "SELECT id, monitor_id, check_id, kind, severity_hint, summary, details_json, dedupe_key, created_at, notified_at "
+            "FROM web_findings WHERE monitor_id = ? AND dedupe_key = ? LIMIT 1",
             (monitor_id, dedupe_key),
         ).fetchone()
-    return row is not None
+    return None if row is None else _finding_row(row)
 
 
 def insert_audit(

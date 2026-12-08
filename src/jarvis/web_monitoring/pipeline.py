@@ -230,35 +230,40 @@ def process_monitor(
     )
 
     for finding in evaluation.findings:
-        if repo.finding_exists(database, monitor_id=int(monitor.id), dedupe_key=finding.dedupe_key):
-            continue
-        saved = repo.save_finding(
-            database,
-            WebFinding(
-                id=None,
+        existing = repo.load_finding_by_dedupe(
+            database, monitor_id=int(monitor.id), dedupe_key=finding.dedupe_key
+        )
+        if existing is None:
+            saved = repo.save_finding(
+                database,
+                WebFinding(
+                    id=None,
+                    monitor_id=int(monitor.id),
+                    check_id=check.id,
+                    kind=finding.kind,
+                    severity_hint=finding.severity_hint,
+                    summary=finding.summary,
+                    details_json=json.dumps(finding.details, ensure_ascii=False),
+                    dedupe_key=finding.dedupe_key,
+                    created_at=finished,
+                    notified_at=None,
+                ),
+            )
+            repo.insert_audit(
+                database,
                 monitor_id=int(monitor.id),
                 check_id=check.id,
-                kind=finding.kind,
-                severity_hint=finding.severity_hint,
-                summary=finding.summary,
-                details_json=json.dumps(finding.details, ensure_ascii=False),
-                dedupe_key=finding.dedupe_key,
-                created_at=finished,
-                notified_at=None,
-            ),
-        )
-        repo.insert_audit(
-            database,
-            monitor_id=int(monitor.id),
-            check_id=check.id,
-            outcome=f"finding:{finding.kind}",
-            detail=finding.summary,
-            now=finished,
-        )
-        if notifier is not None:
+                outcome=f"finding:{finding.kind}",
+                detail=finding.summary,
+                now=finished,
+            )
+            target = saved
+        else:
+            target = existing
+        if notifier is not None and target.notified_at is None:
             try:
                 enqueue_findings(notifier, findings=[finding], now=finished)
-                repo.mark_finding_notified(database, int(saved.id), now=finished)
+                repo.mark_finding_notified(database, int(target.id), now=finished)
             except Exception:
                 logger.exception("event=web_monitor.notify_error monitor_id=%s", monitor.id)
 
