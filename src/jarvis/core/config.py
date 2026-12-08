@@ -91,6 +91,13 @@ _ENV_KEYS: dict[str, str] = {
         "ollama_model",
         "ollama_timeout_seconds",
         "ollama_max_response_bytes",
+        "web_monitoring_enabled",
+        "web_monitoring_worker_enabled",
+        "web_monitoring_default_timeout_seconds",
+        "web_monitoring_max_bytes",
+        "web_monitoring_max_redirects",
+        "web_monitoring_min_interval_seconds",
+        "web_monitoring_user_agent",
     )
 }
 
@@ -124,6 +131,13 @@ class Settings:
     ollama_model: str = "llama3.2:3b"
     ollama_timeout_seconds: float = 30.0
     ollama_max_response_bytes: int = 65536
+    web_monitoring_enabled: bool = False
+    web_monitoring_worker_enabled: bool = False
+    web_monitoring_default_timeout_seconds: float = 10.0
+    web_monitoring_max_bytes: int = 262144
+    web_monitoring_max_redirects: int = 3
+    web_monitoring_min_interval_seconds: int = 60
+    web_monitoring_user_agent: str = "JarvisWebMonitor/1.0"
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -136,6 +150,7 @@ class Settings:
         object.__setattr__(self, "ollama_model", self.ollama_model.strip())
         if self.github_app_id is not None:
             object.__setattr__(self, "github_app_id", self.github_app_id.strip())
+        object.__setattr__(self, "web_monitoring_user_agent", self.web_monitoring_user_agent.strip())
         _validate(self)
 
 
@@ -320,6 +335,22 @@ def _validate_values(settings: Settings) -> None:
                 "github_job_lease_seconds must be at least "
                 f"{minimum_lease} for the configured API and Ollama timeouts"
             )
+    if settings.web_monitoring_worker_enabled and not settings.web_monitoring_enabled:
+        raise ValueError("web_monitoring_worker_enabled requires web_monitoring_enabled=True")
+    _require_finite_positive(
+        settings.web_monitoring_default_timeout_seconds,
+        "web_monitoring_default_timeout_seconds",
+    )
+    if settings.web_monitoring_max_bytes < 1:
+        raise ValueError("web_monitoring_max_bytes must be positive")
+    if not 0 <= settings.web_monitoring_max_redirects <= 10:
+        raise ValueError("web_monitoring_max_redirects must be between 0 and 10")
+    if settings.web_monitoring_min_interval_seconds < 60:
+        raise ValueError("web_monitoring_min_interval_seconds must be at least 60")
+    if not settings.web_monitoring_user_agent:
+        raise ValueError("web_monitoring_user_agent must not be empty")
+    if len(settings.web_monitoring_user_agent) > 200:
+        raise ValueError("web_monitoring_user_agent must be at most 200 characters")
 
 
 def _validate(settings: Settings) -> None:
@@ -393,6 +424,13 @@ def load_settings(
         "ollama_model": "llama3.2:3b",
         "ollama_timeout_seconds": 30.0,
         "ollama_max_response_bytes": 65536,
+        "web_monitoring_enabled": False,
+        "web_monitoring_worker_enabled": False,
+        "web_monitoring_default_timeout_seconds": 10.0,
+        "web_monitoring_max_bytes": 262144,
+        "web_monitoring_max_redirects": 3,
+        "web_monitoring_min_interval_seconds": 60,
+        "web_monitoring_user_agent": "JarvisWebMonitor/1.0",
     }
     if path is not None:
         values.update(_read_toml(path))
@@ -452,6 +490,27 @@ def load_settings(
         ollama_max_response_bytes=_coerce_required_int(
             values["ollama_max_response_bytes"], "ollama_max_response_bytes"
         ),
+        web_monitoring_enabled=_coerce_bool(
+            values["web_monitoring_enabled"], "web_monitoring_enabled"
+        ),
+        web_monitoring_worker_enabled=_coerce_bool(
+            values["web_monitoring_worker_enabled"], "web_monitoring_worker_enabled"
+        ),
+        web_monitoring_default_timeout_seconds=_coerce_float(
+            values["web_monitoring_default_timeout_seconds"],
+            "web_monitoring_default_timeout_seconds",
+        ),
+        web_monitoring_max_bytes=_coerce_required_int(
+            values["web_monitoring_max_bytes"], "web_monitoring_max_bytes"
+        ),
+        web_monitoring_max_redirects=_coerce_required_int(
+            values["web_monitoring_max_redirects"], "web_monitoring_max_redirects"
+        ),
+        web_monitoring_min_interval_seconds=_coerce_required_int(
+            values["web_monitoring_min_interval_seconds"],
+            "web_monitoring_min_interval_seconds",
+        ),
+        web_monitoring_user_agent=str(values["web_monitoring_user_agent"]),
     )
     _validate(settings)
     return settings

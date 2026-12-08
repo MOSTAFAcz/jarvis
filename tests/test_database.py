@@ -16,16 +16,16 @@ def test_initialize_is_idempotent(settings: Settings) -> None:
     assert settings.db_path.is_file()
 
     with database.connection() as connection:
-        assert current_version(connection) == 7
+        assert current_version(connection) == 8
         rows = {row["key"]: row["value"] for row in connection.execute(
             "SELECT key, value FROM app_meta"
         )}
         assert rows["initialized_by"] == "jarvis-phase-1"
-        assert rows["schema_phase"] == "7"
+        assert rows["schema_phase"] == "8"
 
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 7
+        assert current_version(connection) == 8
         assert connection.execute("SELECT COUNT(*) FROM app_meta").fetchone()[0] == 2
 
 
@@ -85,7 +85,7 @@ def test_migration_004_upgrades_existing_v3_database(settings: Settings) -> None
 
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 7
+        assert current_version(connection) == 8
         indexes = {
             str(row["name"])
             for row in connection.execute(
@@ -101,7 +101,7 @@ def test_migration_004_upgrades_existing_v3_database(settings: Settings) -> None
         phase = connection.execute(
             "SELECT value FROM app_meta WHERE key = 'schema_phase'"
         ).fetchone()[0]
-        assert phase == "7"
+        assert phase == "8"
 
 
 def test_connection_pragmas(settings: Settings) -> None:
