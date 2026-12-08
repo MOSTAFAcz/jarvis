@@ -26,6 +26,7 @@ from jarvis.github.queue import (
     retry_delay,
     timestamp,
 )
+from jarvis.github.repository import retention_cleanup_github_events
 
 NOW = "2026-11-18T00:00:00.000+00:00"
 
@@ -536,3 +537,117 @@ def test_fail_job_ignores_non_numeric_retry_after(
     )
     expected = timestamp(datetime.fromisoformat(NOW) + timedelta(seconds=delay))
     assert job_row(database, job_id)["run_after"] == expected
+
+
+def test_retention_cleanup_github_events(settings: Settings) -> None:
+    database = Database(settings.db_path)
+    database.initialize()
+    old_stamp = "2025-01-01T00:00:00.000+00:00"
+    new_stamp = "2026-11-01T00:00:00.000+00:00"
+    with database.connection() as connection:
+        # old event with done job
+        connection.execute(
+            "INSERT INTO github_events "
+            "(delivery_id, event, action, repository, installation_id, payload, received_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("old1", "push", None, "owner/repo", None, "{}", old_stamp),
+        )
+        connection.execute(
+            "INSERT INTO github_jobs "
+            "(delivery_id, kind, status, run_after, locked_at, attempts, max_attempts, "
+            "created_at, updated_at) VALUES (?, ?, 'done', ?, NULL, 1, 3, ?, ?)",
+            ("old1", "github.event", old_stamp, old_stamp, old_stamp),
+        )
+        connection.execute(
+            "INSERT INTO github_audit "
+            "(delivery_id, event, action, outcome, detail, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("old1", "push", None, "accepted", "old", old_stamp),
+        )
+        connection.execute(
+            "INSERT INTO github_incident_analyses "
+            "(delivery_id, event, repository, summary, severity, category, "
+            "evidence_json, likely_cause, recommended_steps_json, confidence, "
+            "requires_human_attention, model, context_sha256, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "old1",
+                "push",
+                "owner/repo",
+                "old summary",
+                "low",
+                "category",
+                "{}",
+                "cause",
+                "[]",
+                0.5,
+                0,
+                "test-model",
+                "sha256",
+                old_stamp,
+            ),
+        )
+        # old event with queued job should be preserved
+        connection.execute(
+            "INSERT INTO github_events "
+            "(delivery_id, event, action, repository, installation_id, payload, received_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("old2", "push", None, "owner/repo", None, "{}", old_stamp),
+        )
+        connection.execute(
+            "INSERT INTO github_jobs "
+            "(delivery_id, kind, status, run_after, locked_at, attempts, max_attempts, "
+            "created_at, updated_at) VALUES (?, ?, 'queued', ?, NULL, 0, 3, ?, ?)",
+            ("old2", "github.event", old_stamp, old_stamp, old_stamp),
+        )
+        # old event with running job should be preserved
+        connection.execute(
+            "INSERT INTO github_events "
+            "(delivery_id, event, action, repository, installation_id, payload, received_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("old3", "push", None, "owner/repo", None, "{}", old_stamp),
+        )
+        connection.execute(
+            "INSERT INTO github_jobs "
+            "(delivery_id, kind, status, run_after, locked_at, attempts, max_attempts, "
+            "created_at, updated_at) VALUES (?, ?, 'running', ?, ?, 1, 3, ?, ?)",
+            ("old3", "github.event", old_stamp, old_stamp, old_stamp, old_stamp),
+        )
+        # new event
+        connection.execute(
+            "INSERT INTO github_events "
+            "(delivery_id, event, action, repository, installation_id, payload, received_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("new1", "push", None, "owner/repo", None, "{}", new_stamp),
+        )
+        connection.commit()
+    deleted = retention_cleanup_github_events(
+        database, older_than_days=180, now="2026-06-01T00:00:00.000+00:00"
+    )
+    assert deleted == 1
+    with database.connection() as connection:
+        rows = connection.execute(
+            "SELECT delivery_id FROM github_events"
+        ).fetchall()
+        events = {r[0] for r in rows}
+        assert "old1" not in events
+        assert "old2" in events
+        assert "old3" in events
+        assert "new1" in events
+        # audit should not be deleted
+        audit_count = connection.execute(
+            "SELECT COUNT(*) FROM github_audit WHERE delivery_id='old1'"
+        ).fetchone()[0]
+        assert audit_count == 1
+        # incident analysis for the removed event should be gone
+        analysis_count = connection.execute(
+            "SELECT COUNT(*) FROM github_incident_analyses WHERE delivery_id='old1'"
+        ).fetchone()[0]
+        assert analysis_count == 0
+
+
+def test_retention_cleanup_github_events_invalid_days(settings: Settings) -> None:
+    database = Database(settings.db_path)
+    database.initialize()
+    with pytest.raises(ValueError):
+        retention_cleanup_github_events(database, older_than_days=0)
