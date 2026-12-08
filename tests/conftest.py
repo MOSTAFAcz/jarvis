@@ -48,10 +48,14 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 
 @pytest.fixture
-def github_settings(settings: Settings) -> Settings:
+def github_settings(settings: Settings, generated_rsa_key) -> Settings:
+    _, key_path = generated_rsa_key
     return replace(
         settings,
         github_enabled=True,
+        github_app_id="12345",
+        github_installation_id=67890,
+        github_private_key_path=key_path,
         github_webhook_secret="test-webhook-secret",
         github_webhook_max_bytes=1024,
     )

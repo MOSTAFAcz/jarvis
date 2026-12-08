@@ -136,7 +136,7 @@ class Settings:
         object.__setattr__(self, "ollama_model", self.ollama_model.strip())
         if self.github_app_id is not None:
             object.__setattr__(self, "github_app_id", self.github_app_id.strip())
-        _validate_values(self)
+        _validate(self)
 
 
 def _read_toml(path: Path) -> dict[str, object]:
