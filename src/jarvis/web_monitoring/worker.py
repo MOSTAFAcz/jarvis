@@ -157,7 +157,7 @@ class WebMonitorWorker:
                 monitor_id,
             )
             with contextlib.suppress(Exception):
-                await asyncio.to_thread(self._reschedule_after_error, monitor_id)
+                await asyncio.to_thread(self._reschedule_after_error, monitor_id, reason="timeout")
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -167,7 +167,7 @@ class WebMonitorWorker:
                 monitor_id,
             )
             with contextlib.suppress(Exception):
-                await asyncio.to_thread(self._reschedule_after_error, monitor_id)
+                await asyncio.to_thread(self._reschedule_after_error, monitor_id, reason="exception")
         finally:
             heartbeat_stop.set()
             heartbeat.cancel()
@@ -197,7 +197,7 @@ class WebMonitorWorker:
                     monitor_id,
                 )
 
-    def _reschedule_after_error(self, monitor_id: int) -> None:
+    def _reschedule_after_error(self, monitor_id: int, *, reason: str = "worker_error") -> None:
         monitor = repo.load_monitor(self.database, monitor_id)
         if monitor is None:
             return
@@ -210,13 +210,21 @@ class WebMonitorWorker:
             return
         from datetime import UTC, datetime, timedelta
 
+        now = repo.utc_now()
         delay = min(max(60, int(monitor.interval_seconds)), 3600)
         next_run = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat(timespec="milliseconds")
+        repo.insert_audit(
+            self.database,
+            monitor_id=monitor_id,
+            outcome="worker_error_rescheduled",
+            detail=f"{reason}; next_run_at={next_run}",
+            now=now,
+        )
         repo.release_monitor_claim(
             self.database,
             monitor_id=monitor_id,
             next_run_at=next_run,
-            now=repo.utc_now(),
+            now=now,
             last_status=monitor.last_status,
             worker_id=self.worker_id,
         )
