@@ -624,6 +624,15 @@ def mark_finding_notified(database: Database, finding_id: int, *, now: str | Non
         connection.commit()
 
 
+def finding_exists(database: Database, *, monitor_id: int, dedupe_key: str) -> bool:
+    with database.connection() as connection:
+        row = connection.execute(
+            "SELECT 1 FROM web_findings WHERE monitor_id = ? AND dedupe_key = ? LIMIT 1",
+            (monitor_id, dedupe_key),
+        ).fetchone()
+    return row is not None
+
+
 def insert_audit(
     database: Database,
     *,

@@ -98,6 +98,10 @@ _ENV_KEYS: dict[str, str] = {
         "web_monitoring_max_redirects",
         "web_monitoring_min_interval_seconds",
         "web_monitoring_user_agent",
+        "web_monitoring_poll_seconds",
+        "web_monitoring_lease_seconds",
+        "web_monitoring_max_concurrency",
+        "web_monitoring_max_attempts",
     )
 }
 
@@ -138,6 +142,10 @@ class Settings:
     web_monitoring_max_redirects: int = 3
     web_monitoring_min_interval_seconds: int = 60
     web_monitoring_user_agent: str = "JarvisWebMonitor/1.0"
+    web_monitoring_poll_seconds: float = 15.0
+    web_monitoring_lease_seconds: int = 120
+    web_monitoring_max_concurrency: int = 2
+    web_monitoring_max_attempts: int = 3
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -351,6 +359,13 @@ def _validate_values(settings: Settings) -> None:
         raise ValueError("web_monitoring_user_agent must not be empty")
     if len(settings.web_monitoring_user_agent) > 200:
         raise ValueError("web_monitoring_user_agent must be at most 200 characters")
+    _require_finite_positive(settings.web_monitoring_poll_seconds, "web_monitoring_poll_seconds")
+    if settings.web_monitoring_lease_seconds < 30:
+        raise ValueError("web_monitoring_lease_seconds must be at least 30")
+    if not 1 <= settings.web_monitoring_max_concurrency <= 8:
+        raise ValueError("web_monitoring_max_concurrency must be between 1 and 8")
+    if not 1 <= settings.web_monitoring_max_attempts <= 10:
+        raise ValueError("web_monitoring_max_attempts must be between 1 and 10")
 
 
 def _validate(settings: Settings) -> None:
@@ -431,6 +446,10 @@ def load_settings(
         "web_monitoring_max_redirects": 3,
         "web_monitoring_min_interval_seconds": 60,
         "web_monitoring_user_agent": "JarvisWebMonitor/1.0",
+        "web_monitoring_poll_seconds": 15.0,
+        "web_monitoring_lease_seconds": 120,
+        "web_monitoring_max_concurrency": 2,
+        "web_monitoring_max_attempts": 3,
     }
     if path is not None:
         values.update(_read_toml(path))
@@ -511,6 +530,18 @@ def load_settings(
             "web_monitoring_min_interval_seconds",
         ),
         web_monitoring_user_agent=str(values["web_monitoring_user_agent"]),
+        web_monitoring_poll_seconds=_coerce_float(
+            values["web_monitoring_poll_seconds"], "web_monitoring_poll_seconds"
+        ),
+        web_monitoring_lease_seconds=_coerce_required_int(
+            values["web_monitoring_lease_seconds"], "web_monitoring_lease_seconds"
+        ),
+        web_monitoring_max_concurrency=_coerce_required_int(
+            values["web_monitoring_max_concurrency"], "web_monitoring_max_concurrency"
+        ),
+        web_monitoring_max_attempts=_coerce_required_int(
+            values["web_monitoring_max_attempts"], "web_monitoring_max_attempts"
+        ),
     )
     _validate(settings)
     return settings
