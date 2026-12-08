@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -97,13 +96,19 @@ def _state_row(row: Mapping[str, Any]) -> WebMonitorState:
         last_failure_at=str(row["last_failure_at"]) if row["last_failure_at"] is not None else None,
         consecutive_failures=int(row["consecutive_failures"]),
         consecutive_successes=int(row["consecutive_successes"]),
-        last_http_status=int(row["last_http_status"]) if row["last_http_status"] is not None else None,
+        last_http_status=int(row["last_http_status"])
+        if row["last_http_status"] is not None
+        else None,
         last_latency_ms=int(row["last_latency_ms"]) if row["last_latency_ms"] is not None else None,
         last_error=str(row["last_error"]) if row["last_error"] is not None else None,
-        last_content_hash=str(row["last_content_hash"]) if row["last_content_hash"] is not None else None,
+        last_content_hash=str(row["last_content_hash"])
+        if row["last_content_hash"] is not None
+        else None,
         last_etag=str(row["last_etag"]) if row["last_etag"] is not None else None,
         last_modified=str(row["last_modified"]) if row["last_modified"] is not None else None,
-        last_snapshot_excerpt=str(row["last_snapshot_excerpt"]) if row["last_snapshot_excerpt"] is not None else None,
+        last_snapshot_excerpt=str(row["last_snapshot_excerpt"])
+        if row["last_snapshot_excerpt"] is not None
+        else None,
         updated_at=str(row["updated_at"]),
     )
 
@@ -122,7 +127,9 @@ def _check_row(row: Mapping[str, Any]) -> WebCheck:
         content_length=int(row["content_length"]) if row["content_length"] is not None else None,
         error_kind=str(row["error_kind"]) if row["error_kind"] is not None else None,
         error_detail=str(row["error_detail"]) if row["error_detail"] is not None else None,
-        response_fingerprint=str(row["response_fingerprint"]) if row["response_fingerprint"] is not None else None,
+        response_fingerprint=str(row["response_fingerprint"])
+        if row["response_fingerprint"] is not None
+        else None,
         worker_id=str(row["worker_id"]) if row["worker_id"] is not None else None,
         attempt=int(row["attempt"]),
     )
@@ -240,9 +247,9 @@ def list_monitors(
         params.append(int(enabled))
     with database.connection() as connection:
         total = int(
-            connection.execute(f"SELECT COUNT(*) AS count FROM web_monitors {where}", params).fetchone()[
-                "count"
-            ]
+            connection.execute(
+                f"SELECT COUNT(*) AS count FROM web_monitors {where}", params
+            ).fetchone()["count"]
         )
         rows = connection.execute(
             "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
@@ -252,6 +259,7 @@ def list_monitors(
             (*params, limit, offset),
         ).fetchall()
     return [_monitor_row(row) for row in rows], total
+
 
 def list_due_monitors(
     database: Database, *, now: str | None = None, limit: int = 100
@@ -310,7 +318,12 @@ def claim_due_monitor(
             return None
         connection.execute(
             "INSERT INTO web_audit (monitor_id, outcome, detail, created_at) VALUES (?, ?, ?, ?)",
-            (monitor_id, "claimed", _safe_detail(f"worker_id={worker_id} lease_until={lease_until}", 200), stamp),
+            (
+                monitor_id,
+                "claimed",
+                _safe_detail(f"worker_id={worker_id} lease_until={lease_until}", 200),
+                stamp,
+            ),
         )
         claimed = connection.execute(
             "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
@@ -422,7 +435,9 @@ def list_checks(
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with database.connection() as connection:
         total = int(
-            connection.execute(f"SELECT COUNT(*) AS count FROM web_checks {where}", params).fetchone()["count"]
+            connection.execute(
+                f"SELECT COUNT(*) AS count FROM web_checks {where}", params
+            ).fetchone()["count"]
         )
         rows = connection.execute(
             "SELECT id, monitor_id, started_at, finished_at, result, http_status, latency_ms, final_url, "
@@ -431,6 +446,7 @@ def list_checks(
             (*params, limit, offset),
         ).fetchall()
     return [_check_row(row) for row in rows], total
+
 
 def upsert_monitor_state(database: Database, state: WebMonitorState) -> WebMonitorState:
     with database.connection() as connection:
@@ -552,7 +568,9 @@ def list_findings(
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with database.connection() as connection:
         total = int(
-            connection.execute(f"SELECT COUNT(*) AS count FROM web_findings {where}", params).fetchone()["count"]
+            connection.execute(
+                f"SELECT COUNT(*) AS count FROM web_findings {where}", params
+            ).fetchone()["count"]
         )
         rows = connection.execute(
             "SELECT id, monitor_id, check_id, kind, severity_hint, summary, details_json, dedupe_key, created_at, notified_at "
@@ -585,7 +603,13 @@ def insert_audit(
     with database.connection() as connection:
         cursor = connection.execute(
             "INSERT INTO web_audit (monitor_id, check_id, outcome, detail, created_at) VALUES (?, ?, ?, ?, ?)",
-            (monitor_id, check_id, _safe_detail(outcome, 64) or "unknown", _safe_detail(detail, 500), stamp),
+            (
+                monitor_id,
+                check_id,
+                _safe_detail(outcome, 64) or "unknown",
+                _safe_detail(detail, 500),
+                stamp,
+            ),
         )
         connection.commit()
         return int(cursor.lastrowid)

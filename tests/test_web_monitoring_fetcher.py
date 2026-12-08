@@ -43,8 +43,17 @@ def test_fetch_uses_pinned_ip_no_unprotected_dns(monkeypatch) -> None:
     srv, _ = _server(H)
     port = srv.server_port
     try:
+
         def fake_resolve(normalized, resolver=None):
-            return [fetcher.PinnedTarget(normalized.hostname, normalized.port, "93.184.216.34", normalized.scheme, normalized.path)]
+            return [
+                fetcher.PinnedTarget(
+                    normalized.hostname,
+                    normalized.port,
+                    "93.184.216.34",
+                    normalized.scheme,
+                    normalized.path,
+                )
+            ]
 
         seen: dict[str, object] = {}
         real_socket = socket.socket
@@ -52,14 +61,18 @@ def test_fetch_uses_pinned_ip_no_unprotected_dns(monkeypatch) -> None:
         class FakeSocket:
             def __init__(self, family=-1, type=-1, proto=-1, fileno=None):
                 self._sock = real_socket(family, type, proto, fileno)
+
             def settimeout(self, value):
                 return self._sock.settimeout(value)
+
             def connect(self, address):
                 seen["address"] = address
                 host, port_ = address
                 return self._sock.connect(("127.0.0.1", port))
+
             def close(self):
                 return self._sock.close()
+
             def __getattr__(self, name):
                 return getattr(self._sock, name)
 
@@ -90,8 +103,17 @@ def test_fetch_rejects_cross_host_redirect(monkeypatch) -> None:
     srv, _ = _server(H)
     port = srv.server_port
     try:
+
         def fake_resolve(normalized, resolver=None):
-            return [fetcher.PinnedTarget(normalized.hostname, normalized.port, "93.184.216.34", normalized.scheme, normalized.path)]
+            return [
+                fetcher.PinnedTarget(
+                    normalized.hostname,
+                    normalized.port,
+                    "93.184.216.34",
+                    normalized.scheme,
+                    normalized.path,
+                )
+            ]
 
         def fake_build(target, timeout, context):
             return http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
@@ -112,8 +134,17 @@ def test_fetch_size_limit(monkeypatch) -> None:
     srv, _ = _server(H)
     port = srv.server_port
     try:
+
         def fake_resolve(normalized, resolver=None):
-            return [fetcher.PinnedTarget(normalized.hostname, normalized.port, "93.184.216.34", normalized.scheme, normalized.path)]
+            return [
+                fetcher.PinnedTarget(
+                    normalized.hostname,
+                    normalized.port,
+                    "93.184.216.34",
+                    normalized.scheme,
+                    normalized.path,
+                )
+            ]
 
         def fake_build(target, timeout, context):
             return http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
@@ -130,7 +161,15 @@ def test_fetch_size_limit(monkeypatch) -> None:
 
 def test_fetch_timeout(monkeypatch) -> None:
     def fake_resolve(normalized, resolver=None):
-        return [fetcher.PinnedTarget(normalized.hostname, normalized.port, "93.184.216.34", normalized.scheme, normalized.path)]
+        return [
+            fetcher.PinnedTarget(
+                normalized.hostname,
+                normalized.port,
+                "93.184.216.34",
+                normalized.scheme,
+                normalized.path,
+            )
+        ]
 
     class Boom:
         def request(self, *a, **k):
@@ -153,9 +192,18 @@ def test_fetch_redirect_to_private_blocked(monkeypatch) -> None:
     srv, _ = _server(H)
     port = srv.server_port
     try:
+
         def fake_resolve(normalized, resolver=None):
             if normalized.hostname == "example.com":
-                return [fetcher.PinnedTarget(normalized.hostname, normalized.port, "93.184.216.34", normalized.scheme, normalized.path)]
+                return [
+                    fetcher.PinnedTarget(
+                        normalized.hostname,
+                        normalized.port,
+                        "93.184.216.34",
+                        normalized.scheme,
+                        normalized.path,
+                    )
+                ]
             return resolve_pinned_targets(normalized, resolver=lambda h, p: ["127.0.0.1"])
 
         def fake_build(target, timeout, context):
@@ -174,7 +222,15 @@ def test_tls_context_used_for_https(monkeypatch) -> None:
     seen: dict[str, object] = {}
 
     def fake_resolve(normalized, resolver=None):
-        return [fetcher.PinnedTarget(normalized.hostname, normalized.port, "93.184.216.34", normalized.scheme, normalized.path)]
+        return [
+            fetcher.PinnedTarget(
+                normalized.hostname,
+                normalized.port,
+                "93.184.216.34",
+                normalized.scheme,
+                normalized.path,
+            )
+        ]
 
     class FakeConn:
         def __init__(self, *a, **k):

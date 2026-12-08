@@ -46,7 +46,13 @@ def test_migration_007_to_008_preserves_data(settings) -> None:
             "VALUES (?,?,?,?,?,?,?)",
             ("d1", "push", None, "owner/repo", "1", "{}", stamp),
         )
-        for table in ("web_monitors", "web_monitor_state", "web_checks", "web_findings", "web_audit"):
+        for table in (
+            "web_monitors",
+            "web_monitor_state",
+            "web_checks",
+            "web_findings",
+            "web_audit",
+        ):
             connection.execute(f"DROP TABLE {table}")
         for idx in (
             "idx_web_monitors_due",
@@ -68,7 +74,13 @@ def test_migration_007_to_008_preserves_data(settings) -> None:
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        assert {"web_monitors", "web_monitor_state", "web_checks", "web_findings", "web_audit"} <= tables
+        assert {
+            "web_monitors",
+            "web_monitor_state",
+            "web_checks",
+            "web_findings",
+            "web_audit",
+        } <= tables
 
 
 def test_web_schema_constraints_and_fk(settings) -> None:
@@ -80,7 +92,25 @@ def test_web_schema_constraints_and_fk(settings) -> None:
                 "INSERT INTO web_monitors (name,url,enabled,mode,selector,interval_seconds,timeout_seconds,"
                 "expected_status_min,expected_status_max,max_bytes,max_redirects,headers_json,content_hash_algo,"
                 "next_run_at,last_status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("x", "https://e.com", 1, "bad", None, 60, 10.0, 200, 299, 1, 0, "{}", "sha256", "t", "unknown", "t", "t"),
+                (
+                    "x",
+                    "https://e.com",
+                    1,
+                    "bad",
+                    None,
+                    60,
+                    10.0,
+                    200,
+                    299,
+                    1,
+                    0,
+                    "{}",
+                    "sha256",
+                    "t",
+                    "unknown",
+                    "t",
+                    "t",
+                ),
             )
         with pytest.raises(sqlite3.IntegrityError):
             connection.execute(
@@ -102,7 +132,23 @@ def test_repository_crud_and_reads(settings) -> None:
 
     check = repo.save_check(
         database,
-        WebCheck(None, created.id, "2026-12-08T00:00:00+00:00", "2026-12-08T00:00:01+00:00", "ok", 200, 100, "https://example.com/health", "abc", 10, None, None, "fp", "w1", 1),
+        WebCheck(
+            None,
+            created.id,
+            "2026-12-08T00:00:00+00:00",
+            "2026-12-08T00:00:01+00:00",
+            "ok",
+            200,
+            100,
+            "https://example.com/health",
+            "abc",
+            10,
+            None,
+            None,
+            "fp",
+            "w1",
+            1,
+        ),
     )
     assert check.id is not None
     checks, count = repo.list_checks(database, monitor_id=created.id)
@@ -110,7 +156,22 @@ def test_repository_crud_and_reads(settings) -> None:
 
     state = repo.upsert_monitor_state(
         database,
-        WebMonitorState(created.id, check.finished_at, check.finished_at, None, 0, 1, 200, 100, None, "abc", None, None, "excerpt", check.finished_at),
+        WebMonitorState(
+            created.id,
+            check.finished_at,
+            check.finished_at,
+            None,
+            0,
+            1,
+            200,
+            100,
+            None,
+            "abc",
+            None,
+            None,
+            "excerpt",
+            check.finished_at,
+        ),
     )
     assert state.monitor_id == created.id
     loaded_state = repo.load_monitor_state(database, created.id)
@@ -118,7 +179,18 @@ def test_repository_crud_and_reads(settings) -> None:
 
     finding = repo.save_finding(
         database,
-        WebFinding(None, created.id, check.id, "content_changed", "P2", "changed", "{}", "web:1:content:abc", check.finished_at, None),
+        WebFinding(
+            None,
+            created.id,
+            check.id,
+            "content_changed",
+            "P2",
+            "changed",
+            "{}",
+            "web:1:content:abc",
+            check.finished_at,
+            None,
+        ),
     )
     findings, fcount = repo.list_findings(database, monitor_id=created.id)
     assert fcount == 1 and findings[0].id == finding.id
@@ -131,16 +203,34 @@ def test_due_monitor_selection_and_claim(settings) -> None:
     database = Database(settings.db_path)
     database.initialize()
     due = repo.create_monitor(database, _monitor("due", next_run_at="2026-12-08T00:00:00+00:00"))
-    repo.create_monitor(database, _monitor("later", url="https://example.com/later", next_run_at="2026-12-08T01:00:00+00:00"))
-    repo.create_monitor(database, _monitor("disabled", url="https://example.com/disabled", enabled=False, next_run_at="2026-12-08T00:00:00+00:00"))
+    repo.create_monitor(
+        database,
+        _monitor("later", url="https://example.com/later", next_run_at="2026-12-08T01:00:00+00:00"),
+    )
+    repo.create_monitor(
+        database,
+        _monitor(
+            "disabled",
+            url="https://example.com/disabled",
+            enabled=False,
+            next_run_at="2026-12-08T00:00:00+00:00",
+        ),
+    )
 
     due_list = repo.list_due_monitors(database, now="2026-12-08T00:10:00+00:00")
     assert [m.id for m in due_list] == [due.id]
 
-    claimed = repo.claim_due_monitor(database, now="2026-12-08T00:10:00+00:00", worker_id="w1", lease_seconds=60)
+    claimed = repo.claim_due_monitor(
+        database, now="2026-12-08T00:10:00+00:00", worker_id="w1", lease_seconds=60
+    )
     assert claimed is not None and claimed.id == due.id
     assert claimed.next_run_at > "2026-12-08T00:10:00+00:00"
-    assert repo.claim_due_monitor(database, now="2026-12-08T00:10:30+00:00", worker_id="w2", lease_seconds=60) is None
+    assert (
+        repo.claim_due_monitor(
+            database, now="2026-12-08T00:10:30+00:00", worker_id="w2", lease_seconds=60
+        )
+        is None
+    )
 
 
 def test_concurrent_claims_only_one_winner(settings) -> None:
@@ -149,7 +239,9 @@ def test_concurrent_claims_only_one_winner(settings) -> None:
     repo.create_monitor(database, _monitor())
 
     def claim(name: str):
-        return repo.claim_due_monitor(database, now="2026-12-08T00:10:00+00:00", worker_id=name, lease_seconds=60)
+        return repo.claim_due_monitor(
+            database, now="2026-12-08T00:10:00+00:00", worker_id=name, lease_seconds=60
+        )
 
     with ThreadPoolExecutor(max_workers=2) as ex:
         results = list(ex.map(claim, ["w1", "w2"]))
@@ -168,13 +260,49 @@ def test_failed_transaction_rolls_back(settings) -> None:
                 "INSERT INTO web_monitors (name,url,enabled,mode,selector,interval_seconds,timeout_seconds,"
                 "expected_status_min,expected_status_max,max_bytes,max_redirects,headers_json,content_hash_algo,"
                 "next_run_at,last_status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("x", "https://rollback.example", 1, "availability", None, 60, 10.0, 200, 299, 1, 0, "{}", "sha256", "t", "unknown", "t", "t"),
+                (
+                    "x",
+                    "https://rollback.example",
+                    1,
+                    "availability",
+                    None,
+                    60,
+                    10.0,
+                    200,
+                    299,
+                    1,
+                    0,
+                    "{}",
+                    "sha256",
+                    "t",
+                    "unknown",
+                    "t",
+                    "t",
+                ),
             )
             connection.execute(
                 "INSERT INTO web_monitors (name,url,enabled,mode,selector,interval_seconds,timeout_seconds,"
                 "expected_status_min,expected_status_max,max_bytes,max_redirects,headers_json,content_hash_algo,"
                 "next_run_at,last_status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("x", "https://rollback.example", 1, "availability", None, 60, 10.0, 200, 299, 1, 0, "{}", "sha256", "t", "unknown", "t", "t"),
+                (
+                    "x",
+                    "https://rollback.example",
+                    1,
+                    "availability",
+                    None,
+                    60,
+                    10.0,
+                    200,
+                    299,
+                    1,
+                    0,
+                    "{}",
+                    "sha256",
+                    "t",
+                    "unknown",
+                    "t",
+                    "t",
+                ),
             )
             connection.commit()
     after, _ = repo.list_monitors(database)

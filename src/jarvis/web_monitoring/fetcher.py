@@ -22,7 +22,6 @@ from .safety import (
 _ALLOWED_METHODS = frozenset({"GET", "HEAD"})
 
 
-
 class FetchLimitError(RuntimeError):
     pass
 

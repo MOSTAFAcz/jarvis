@@ -50,16 +50,19 @@ def is_blocked_ip(value: str | ipaddress.IPv4Address | ipaddress.IPv6Address) ->
     ip = ipaddress.ip_address(value)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return any(
-        (
-            ip.is_private,
-            ip.is_loopback,
-            ip.is_link_local,
-            ip.is_multicast,
-            ip.is_reserved,
-            ip.is_unspecified,
+    return (
+        any(
+            (
+                ip.is_private,
+                ip.is_loopback,
+                ip.is_link_local,
+                ip.is_multicast,
+                ip.is_reserved,
+                ip.is_unspecified,
+            )
         )
-    ) or not ip.is_global
+        or not ip.is_global
+    )
 
 
 def normalize_url(raw: object) -> NormalizedURL:

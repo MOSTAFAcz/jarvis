@@ -17,7 +17,9 @@ def test_web_monitoring_disabled_by_default() -> None:
 
 
 def test_web_monitoring_worker_requires_enabled() -> None:
-    with pytest.raises(ValueError, match="web_monitoring_worker_enabled requires web_monitoring_enabled=True"):
+    with pytest.raises(
+        ValueError, match="web_monitoring_worker_enabled requires web_monitoring_enabled=True"
+    ):
         load_settings(environ={"JARVIS_WEB_MONITORING_WORKER_ENABLED": "true"})
 
 
@@ -53,5 +55,7 @@ def test_web_monitoring_validation_rejects_unsafe_values() -> None:
 
 def test_replace_cannot_bypass_web_monitoring_validation() -> None:
     settings = Settings()
-    with pytest.raises(ValueError, match="web_monitoring_worker_enabled requires web_monitoring_enabled=True"):
+    with pytest.raises(
+        ValueError, match="web_monitoring_worker_enabled requires web_monitoring_enabled=True"
+    ):
         replace(settings, web_monitoring_worker_enabled=True)
