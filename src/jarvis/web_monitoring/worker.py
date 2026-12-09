@@ -167,7 +167,9 @@ class WebMonitorWorker:
                 monitor_id,
             )
             with contextlib.suppress(Exception):
-                await asyncio.to_thread(self._reschedule_after_error, monitor_id, reason="exception")
+                await asyncio.to_thread(
+                    self._reschedule_after_error, monitor_id, reason="exception"
+                )
         finally:
             heartbeat_stop.set()
             heartbeat.cancel()
@@ -201,7 +203,9 @@ class WebMonitorWorker:
         monitor = repo.load_monitor(self.database, monitor_id)
         if monitor is None:
             return
-        if not repo.monitor_lease_owned(self.database, monitor_id=monitor_id, worker_id=self.worker_id):
+        if not repo.monitor_lease_owned(
+            self.database, monitor_id=monitor_id, worker_id=self.worker_id
+        ):
             logger.warning(
                 "event=web_monitor.worker.lease_lost_on_error worker_id=%s monitor_id=%s",
                 self.worker_id,
@@ -212,7 +216,9 @@ class WebMonitorWorker:
 
         now = repo.utc_now()
         delay = min(max(60, int(monitor.interval_seconds)), 3600)
-        next_run = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat(timespec="milliseconds")
+        next_run = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat(
+            timespec="milliseconds"
+        )
         repo.insert_audit(
             self.database,
             monitor_id=monitor_id,

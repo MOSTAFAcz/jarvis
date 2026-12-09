@@ -38,8 +38,41 @@ def _seed(settings) -> Database:
     db = Database(settings.db_path)
     db.initialize()
     m = repo.create_monitor(db, _monitor(headers_json='{"Authorization":"Bearer secret"}'))
-    check = repo.save_check(db, WebCheck(id=None, monitor_id=m.id, started_at="2026-12-08T00:00:00+00:00", finished_at="2026-12-08T00:00:01+00:00", result="ok", http_status=200, latency_ms=10, final_url="https://example.com/", content_hash="abc", content_length=10, error_kind=None, error_detail=None, response_fingerprint="fp", worker_id="w1", attempt=1))
-    repo.save_finding(db, WebFinding(id=None, monitor_id=m.id, check_id=check.id, kind="content_changed", severity_hint="P2", summary="changed", details_json='{"secret":"x"}', dedupe_key="d1", created_at="2026-12-08T00:00:01+00:00", notified_at=None))
+    check = repo.save_check(
+        db,
+        WebCheck(
+            id=None,
+            monitor_id=m.id,
+            started_at="2026-12-08T00:00:00+00:00",
+            finished_at="2026-12-08T00:00:01+00:00",
+            result="ok",
+            http_status=200,
+            latency_ms=10,
+            final_url="https://example.com/",
+            content_hash="abc",
+            content_length=10,
+            error_kind=None,
+            error_detail=None,
+            response_fingerprint="fp",
+            worker_id="w1",
+            attempt=1,
+        ),
+    )
+    repo.save_finding(
+        db,
+        WebFinding(
+            id=None,
+            monitor_id=m.id,
+            check_id=check.id,
+            kind="content_changed",
+            severity_hint="P2",
+            summary="changed",
+            details_json='{"secret":"x"}',
+            dedupe_key="d1",
+            created_at="2026-12-08T00:00:01+00:00",
+            notified_at=None,
+        ),
+    )
     return db
 
 

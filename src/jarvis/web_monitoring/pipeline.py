@@ -59,7 +59,12 @@ def _classify_error(exc: Exception) -> tuple[str, str, bool, bool]:
         return "timeout", msg, True, False
     if "ssl" in name or "cert" in low or "tls" in low:
         return "tls_error", msg, False, False
-    if "gaierror" in name or "dns" in low or "resolution" in low or "name or service not known" in low:
+    if (
+        "gaierror" in name
+        or "dns" in low
+        or "resolution" in low
+        or "name or service not known" in low
+    ):
         return "dns_error", msg, True, False
     if "conn" in name or "socket" in name or "network" in name or "reset" in low:
         return "network_error", msg, True, False
@@ -76,7 +81,9 @@ def process_monitor(
     max_attempts: int = 3,
     lease_seconds: int = 120,
 ) -> None:
-    robots = robots_policy or RobotsPolicy(user_agent=getattr(monitor, "user_agent", "JarvisWebMonitor/1.0"))
+    robots = robots_policy or RobotsPolicy(
+        user_agent=getattr(monitor, "user_agent", "JarvisWebMonitor/1.0")
+    )
     state = repo.load_monitor_state(database, int(monitor.id))
     started = _now()
     http_status = None
@@ -114,7 +121,9 @@ def process_monitor(
                         max_bytes=int(monitor.max_bytes),
                         max_redirects=int(monitor.max_redirects),
                         allow_cross_host_redirects=False,
-                        user_agent=repo._safe_detail(getattr(monitor, "user_agent", "JarvisWebMonitor/1.0"), 200)
+                        user_agent=repo._safe_detail(
+                            getattr(monitor, "user_agent", "JarvisWebMonitor/1.0"), 200
+                        )
                         or "JarvisWebMonitor/1.0",
                     )
                     http_status = fetch.status_code
@@ -137,7 +146,11 @@ def process_monitor(
                             truncated=False,
                         )
                     diff = diff_content(prev_extracted, extracted)
-                    if monitor.expected_status_min <= fetch.status_code <= monitor.expected_status_max:
+                    if (
+                        monitor.expected_status_min
+                        <= fetch.status_code
+                        <= monitor.expected_status_max
+                    ):
                         check_ok = True
                         error_kind = None
                         error_detail = None
@@ -175,7 +188,9 @@ def process_monitor(
         now=finished,
     )
 
-    if not repo.monitor_lease_owned(database, monitor_id=int(monitor.id), worker_id=worker_id, now=finished):
+    if not repo.monitor_lease_owned(
+        database, monitor_id=int(monitor.id), worker_id=worker_id, now=finished
+    ):
         logger.warning(
             "event=web_monitor.lease_lost monitor_id=%s worker_id=%s outcome=discard_results",
             monitor.id,
@@ -229,10 +244,14 @@ def process_monitor(
             last_http_status=http_status,
             last_latency_ms=latency_ms,
             last_error=evaluation.error_detail,
-            last_content_hash=content_hash if content_hash is not None else (state.last_content_hash if state else None),
+            last_content_hash=content_hash
+            if content_hash is not None
+            else (state.last_content_hash if state else None),
             last_etag=state.last_etag if state else None,
             last_modified=state.last_modified if state else None,
-            last_snapshot_excerpt=(extracted.excerpt if extracted else (state.last_snapshot_excerpt if state else None)),
+            last_snapshot_excerpt=(
+                extracted.excerpt if extracted else (state.last_snapshot_excerpt if state else None)
+            ),
             updated_at=finished,
         ),
     )
@@ -291,7 +310,9 @@ def process_monitor(
         worker_id=worker_id,
     )
     if released is None or released.lease_owner is not None:
-        logger.warning("event=web_monitor.release_not_owned monitor_id=%s worker_id=%s", monitor.id, worker_id)
+        logger.warning(
+            "event=web_monitor.release_not_owned monitor_id=%s worker_id=%s", monitor.id, worker_id
+        )
     repo.insert_audit(
         database,
         monitor_id=int(monitor.id),

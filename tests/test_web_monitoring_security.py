@@ -152,7 +152,9 @@ def test_robots_conservative_on_error() -> None:
     def boom(*a, **k):
         raise RuntimeError("boom")
 
-    allowed, reason = policy.is_allowed("https://example.com/page", fetcher=boom, resolver=lambda h, p: ["93.184.216.34"])
+    allowed, reason = policy.is_allowed(
+        "https://example.com/page", fetcher=boom, resolver=lambda h, p: ["93.184.216.34"]
+    )
     assert allowed is False
     assert reason == "robots_error"
 
@@ -161,6 +163,7 @@ def test_robots_unsafe_target_denied() -> None:
     policy = RobotsPolicy(ttl_seconds=60)
     allowed, reason = policy.is_allowed("http://127.0.0.1/page")
     assert allowed is False
+
 
 def test_pinned_connection_uses_pinned_ip_socket() -> None:
     # Real local server proves connection goes to pinned IP, not DNS hostname.
@@ -174,16 +177,26 @@ def test_pinned_connection_uses_pinned_ip_socket() -> None:
         conn, _ = server.accept()
         data = conn.recv(4096)
         received["data"] = data
-        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        conn.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"  # noqa: E501
+        )
         conn.close()
 
     t = threading.Thread(target=handler, daemon=True)
     t.start()
     try:
-        # Call connection primitive directly (safety layer would block loopback; this verifies socket pinning).
+        # Call connection primitive directly (safety layer would block loopback; this verifies socket pinning).  # noqa: E501
         from jarvis.web_monitoring.fetcher import _PinnedHTTPConnection
 
-        conn = _PinnedHTTPConnection("example.com", port, pinned_ip="127.0.0.1", timeout=2.0, tls=False, sni=None, context=None)
+        conn = _PinnedHTTPConnection(
+            "example.com",
+            port,
+            pinned_ip="127.0.0.1",
+            timeout=2.0,
+            tls=False,
+            sni=None,
+            context=None,
+        )
         conn.request("GET", "/pinned", headers={"Host": "example.com"})
         resp = conn.getresponse()
         body = resp.read()

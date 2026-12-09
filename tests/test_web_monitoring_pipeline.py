@@ -40,7 +40,10 @@ def _setup(settings, monkeypatch, *, body: bytes = b"<p>hello</p>", status: int 
     db.initialize()
     monitor = repo.create_monitor(db, _monitor())
     claimed = repo.claim_due_monitor(
-        db, now="2026-12-08T00:00:00+00:00", worker_id="w1", lease_seconds=3600
+        db,
+        now="2026-12-08T00:00:00+00:00",
+        worker_id="w1",
+        lease_seconds=3600,
     )
     assert claimed is not None
 
@@ -134,7 +137,9 @@ def test_pipeline_unavailable_page_records_failure_and_backoff(settings, monkeyp
     db.initialize()
     monitor = repo.create_monitor(db, _monitor())
     repo.claim_due_monitor(db, now="2026-12-08T00:00:00+00:00", worker_id="w1", lease_seconds=120)
-    monkeypatch.setattr(pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow"))
+    monkeypatch.setattr(
+        pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow")
+    )
 
     def fail(url, **kwargs):
         raise TimeoutError("timed out")
@@ -159,7 +164,11 @@ def test_pipeline_robots_deny_blocks(settings, monkeypatch) -> None:
     db.initialize()
     monitor = repo.create_monitor(db, _monitor())
     repo.claim_due_monitor(db, now="2026-12-08T00:00:00+00:00", worker_id="w1", lease_seconds=120)
-    monkeypatch.setattr(pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (False, "disallow"))
+    monkeypatch.setattr(
+        pipeline.RobotsPolicy,
+        "is_allowed",
+        lambda self, url, **kw: (False, "disallow"),
+    )
     monkeypatch.setattr(pipeline, "_now", lambda: "2026-12-08T00:00:01+00:00")
     pipeline.process_monitor(db, monitor, worker_id="w1", notifier=None)
     checks, _ = repo.list_checks(db, monitor_id=monitor.id)
@@ -167,13 +176,22 @@ def test_pipeline_robots_deny_blocks(settings, monkeypatch) -> None:
     assert checks[0].error_kind == "robots_disallowed"
 
 
-def test_pipeline_idempotent_no_duplicate_finding_on_repeated_processing(settings, monkeypatch) -> None:
+def test_pipeline_idempotent_no_duplicate_finding_on_repeated_processing(
+    settings, monkeypatch
+) -> None:
     db, monitor, notifier = _setup(settings, monkeypatch, body=b"<p>one</p>")
     pipeline.process_monitor(db, monitor, worker_id="w1", notifier=notifier)
-    # simulate same changed result processed again (e.g. retry path) by forcing same state/check context
+    # simulate same changed result processed again (e.g. retry path) by forcing same state/check context  # noqa: E501
     monitor2 = repo.load_monitor(db, monitor.id)
     # set due again for test
-    repo.release_monitor_claim(db, monitor_id=monitor.id, next_run_at="2026-12-08T00:10:00+00:00", now="2026-12-08T00:10:00+00:00", last_status="up", worker_id="w1")
+    repo.release_monitor_claim(
+        db,
+        monitor_id=monitor.id,
+        next_run_at="2026-12-08T00:10:00+00:00",
+        now="2026-12-08T00:10:00+00:00",
+        last_status="up",
+        worker_id="w1",
+    )
     repo.claim_due_monitor(db, now="2026-12-08T00:10:00+00:00", worker_id="w1", lease_seconds=3600)
 
     def changed(url, **kwargs):
@@ -184,7 +202,14 @@ def test_pipeline_idempotent_no_duplicate_finding_on_repeated_processing(setting
     pipeline.process_monitor(db, monitor2, worker_id="w1", notifier=notifier)
     # process again with same changed content/state should not duplicate finding/notification
     monitor3 = repo.load_monitor(db, monitor.id)
-    repo.release_monitor_claim(db, monitor_id=monitor.id, next_run_at="2026-12-08T00:20:00+00:00", now="2026-12-08T00:20:00+00:00", last_status=monitor3.last_status, worker_id="w1")
+    repo.release_monitor_claim(
+        db,
+        monitor_id=monitor.id,
+        next_run_at="2026-12-08T00:20:00+00:00",
+        now="2026-12-08T00:20:00+00:00",
+        last_status=monitor3.last_status,
+        worker_id="w1",
+    )
     repo.claim_due_monitor(db, now="2026-12-08T00:20:00+00:00", worker_id="w1", lease_seconds=3600)
     pipeline.process_monitor(db, monitor3, worker_id="w1", notifier=notifier)
 

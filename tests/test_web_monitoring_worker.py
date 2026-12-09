@@ -5,8 +5,8 @@ from dataclasses import replace
 
 from fastapi.testclient import TestClient
 
-from jarvis.main import create_app
 from jarvis.database.database import Database
+from jarvis.main import create_app
 from jarvis.web_monitoring import pipeline
 from jarvis.web_monitoring import repository as repo
 from jarvis.web_monitoring.fetcher import FetchResult
@@ -40,7 +40,10 @@ def _monitor(**overrides: object) -> WebMonitor:
 
 def _seed(db: Database, n: int = 1) -> list[WebMonitor]:
     db.initialize()
-    return [repo.create_monitor(db, _monitor(name=f"m{i}", url=f"https://example.com/{i}")) for i in range(n)]
+    return [
+        repo.create_monitor(db, _monitor(name=f"m{i}", url=f"https://example.com/{i}"))
+        for i in range(n)
+    ]
 
 
 def test_worker_disabled_by_default(settings) -> None:
@@ -60,11 +63,22 @@ def test_worker_starts_and_stops_when_enabled(settings) -> None:
 def test_worker_processes_due_monitor(settings, monkeypatch) -> None:
     db = Database(settings.db_path)
     monitors = _seed(db)
-    monkeypatch.setattr(pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow"))
-    monkeypatch.setattr(pipeline, "fetch_url", lambda url, **kw: FetchResult(url, url, 200, {"content-type": "text/html"}, b"<p>ok</p>", 1, 7, False))
+    monkeypatch.setattr(
+        pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow")
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "fetch_url",
+        lambda url, **kw: FetchResult(
+            url, url, 200, {"content-type": "text/html"}, b"<p>ok</p>", 1, 7, False
+        ),
+    )
 
     async def scenario() -> None:
-        worker = WebMonitorWorker(db, config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1))
+        worker = WebMonitorWorker(
+            db,
+            config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1),
+        )
         await worker.start()
         for _ in range(100):
             checks, total = repo.list_checks(db, monitor_id=monitors[0].id)
@@ -82,7 +96,9 @@ def test_worker_processes_due_monitor(settings, monkeypatch) -> None:
 def test_worker_reschedules_after_error(settings, monkeypatch) -> None:
     db = Database(settings.db_path)
     monitors = _seed(db)
-    monkeypatch.setattr(pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow"))
+    monkeypatch.setattr(
+        pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow")
+    )
 
     def boom(url, **kw):
         raise TimeoutError("timed out")
@@ -90,7 +106,10 @@ def test_worker_reschedules_after_error(settings, monkeypatch) -> None:
     monkeypatch.setattr(pipeline, "fetch_url", boom)
 
     async def scenario() -> None:
-        worker = WebMonitorWorker(db, config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1))
+        worker = WebMonitorWorker(
+            db,
+            config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1),
+        )
         await worker.start()
         for _ in range(100):
             checks, total = repo.list_checks(db, monitor_id=monitors[0].id)
@@ -112,7 +131,9 @@ def test_worker_concurrent_claims_no_double_processing(settings, monkeypatch) ->
     db = Database(settings.db_path)
     _seed(db, n=1)
     calls = {"n": 0}
-    monkeypatch.setattr(pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow"))
+    monkeypatch.setattr(
+        pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow")
+    )
 
     def slow_fetch(url, **kw):
         calls["n"] += 1
@@ -121,8 +142,16 @@ def test_worker_concurrent_claims_no_double_processing(settings, monkeypatch) ->
     monkeypatch.setattr(pipeline, "fetch_url", slow_fetch)
 
     async def scenario() -> None:
-        w1 = WebMonitorWorker(db, config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1), worker_id="w1")
-        w2 = WebMonitorWorker(db, config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1), worker_id="w2")
+        w1 = WebMonitorWorker(
+            db,
+            config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1),
+            worker_id="w1",
+        )
+        w2 = WebMonitorWorker(
+            db,
+            config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1),
+            worker_id="w2",
+        )
         await w1.start()
         await w2.start()
         await asyncio.sleep(0.2)
@@ -139,15 +168,32 @@ def test_worker_recovers_expired_lease(settings, monkeypatch) -> None:
     db = Database(settings.db_path)
     monitors = _seed(db)
     # simulate crashed worker lease
-    repo.claim_due_monitor(db, now="2026-12-08T00:00:00+00:00", worker_id="crashed", lease_seconds=1)
-    monkeypatch.setattr(pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow"))
-    monkeypatch.setattr(pipeline, "fetch_url", lambda url, **kw: FetchResult(url, url, 200, {"content-type": "text/html"}, b"<p>ok</p>", 1, 7, False))
+    repo.claim_due_monitor(
+        db, now="2026-12-08T00:00:00+00:00", worker_id="crashed", lease_seconds=1
+    )
+    monkeypatch.setattr(
+        pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow")
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "fetch_url",
+        lambda url, **kw: FetchResult(
+            url, url, 200, {"content-type": "text/html"}, b"<p>ok</p>", 1, 7, False
+        ),
+    )
 
     async def scenario() -> None:
-        worker = WebMonitorWorker(db, config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1), worker_id="new")
+        worker = WebMonitorWorker(
+            db,
+            config=WebMonitorWorkerConfig(poll_seconds=0.01, lease_seconds=30, max_concurrency=1),
+            worker_id="new",
+        )
         # force recovery by making lease look expired
         with db.connection() as conn:
-            conn.execute("UPDATE web_monitors SET lease_until='2000-01-01T00:00:00+00:00' WHERE id=?", (monitors[0].id,))
+            conn.execute(
+                "UPDATE web_monitors SET lease_until='2000-01-01T00:00:00+00:00' WHERE id=?",
+                (monitors[0].id,),
+            )
             conn.commit()
         await worker.start()
         for _ in range(100):
@@ -161,17 +207,27 @@ def test_worker_recovers_expired_lease(settings, monkeypatch) -> None:
     checks, total = repo.list_checks(db, monitor_id=monitors[0].id)
     assert total == 1
 
+
 def test_pipeline_discards_results_when_lease_lost(settings, monkeypatch) -> None:
     db = Database(settings.db_path)
     monitors = _seed(db)
-    claimed = repo.claim_due_monitor(db, now="2026-12-08T00:00:00+00:00", worker_id="w1", lease_seconds=120)
+    claimed = repo.claim_due_monitor(
+        db, now="2026-12-08T00:00:00+00:00", worker_id="w1", lease_seconds=120
+    )
     assert claimed is not None
-    monkeypatch.setattr(pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow"))
+    monkeypatch.setattr(
+        pipeline.RobotsPolicy, "is_allowed", lambda self, url, **kw: (True, "allow")
+    )
 
     def fetch_and_steal(url, **kw):
         # simulate another worker taking over after expiry/recovery
         with db.connection() as conn:
-            conn.execute("UPDATE web_monitors SET lease_owner='other', lease_until='2099-01-01T00:00:00+00:00' WHERE id=?", (monitors[0].id,))
+            conn.execute(
+                "UPDATE web_monitors "
+                "SET lease_owner='other', lease_until='2099-01-01T00:00:00+00:00' "
+                "WHERE id=?",
+                (monitors[0].id,),
+            )
             conn.commit()
         return FetchResult(url, url, 200, {"content-type": "text/html"}, b"<p>ok</p>", 1, 7, False)
 

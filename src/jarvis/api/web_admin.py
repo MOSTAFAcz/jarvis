@@ -26,7 +26,11 @@ _STATUS_PATTERN = r"^(unknown|up|down|changed|blocked)$"
 
 
 def _db_unavailable(error: BaseException, detail: str) -> HTTPException:
-    logger.error("event=web_monitor.admin.database_error detail=%s type=%s", detail, type(error).__name__)
+    logger.error(
+        "event=web_monitor.admin.database_error detail=%s type=%s",
+        detail,
+        type(error).__name__,
+    )
     return HTTPException(status_code=503, detail="web monitoring database unavailable")
 
 
@@ -136,15 +140,20 @@ def web_admin_monitors(
 ) -> dict[str, Any]:
     _require_schema(request)
     try:
-        items, total = repo.list_monitors(request.app.state.database, enabled=enabled, limit=limit, offset=offset)
+        items, total = repo.list_monitors(
+            request.app.state.database,
+            enabled=enabled,
+            limit=limit,
+            offset=offset,
+        )
     except (OSError, sqlite3.Error, ValueError) as exc:
         if isinstance(exc, ValueError):
             raise HTTPException(status_code=400, detail="invalid query") from None
         raise _db_unavailable(exc, "monitors") from None
     if status is not None:
         items = [m for m in items if m.last_status == status]
-        # status filter is post-page for simplicity on small bounded local admin; keep bounded response.
-        # total remains DB total for the base query; expose filtered_count to avoid confusion.
+        # status filter is post-page for simplicity on small bounded local admin.
+        # Total remains base-query total; expose filtered_count for clarity.
         return {
             "items": [_safe_monitor(m) for m in items],
             "limit": limit,
@@ -152,7 +161,12 @@ def web_admin_monitors(
             "total": total,
             "filtered_count": len(items),
         }
-    return {"items": [_safe_monitor(m) for m in items], "limit": limit, "offset": offset, "total": total}
+    return {
+        "items": [_safe_monitor(m) for m in items],
+        "limit": limit,
+        "offset": offset,
+        "total": total,
+    }
 
 
 @router.get("/checks")
@@ -176,7 +190,12 @@ def web_admin_checks(
         if isinstance(exc, ValueError):
             raise HTTPException(status_code=400, detail="invalid query") from None
         raise _db_unavailable(exc, "checks") from None
-    return {"items": [_safe_check(c) for c in items], "limit": limit, "offset": offset, "total": total}
+    return {
+        "items": [_safe_check(c) for c in items],
+        "limit": limit,
+        "offset": offset,
+        "total": total,
+    }
 
 
 @router.get("/findings")
@@ -200,4 +219,9 @@ def web_admin_findings(
         if isinstance(exc, ValueError):
             raise HTTPException(status_code=400, detail="invalid query") from None
         raise _db_unavailable(exc, "findings") from None
-    return {"items": [_safe_finding(f) for f in items], "limit": limit, "offset": offset, "total": total}
+    return {
+        "items": [_safe_finding(f) for f in items],
+        "limit": limit,
+        "offset": offset,
+        "total": total,
+    }

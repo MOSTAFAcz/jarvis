@@ -55,6 +55,7 @@ def normalize_ollama_base_url(value: object) -> str:
     suffix = f":{port}" if port is not None else ""
     return f"http://{host}{suffix}"
 
+
 _TOML_KEYS: dict[tuple[str, str], str] = {
     ("app", "name"): "app_name",
     ("app", "log_level"): "log_level",
@@ -158,7 +159,9 @@ class Settings:
         object.__setattr__(self, "ollama_model", self.ollama_model.strip())
         if self.github_app_id is not None:
             object.__setattr__(self, "github_app_id", self.github_app_id.strip())
-        object.__setattr__(self, "web_monitoring_user_agent", self.web_monitoring_user_agent.strip())
+        object.__setattr__(
+            self, "web_monitoring_user_agent", self.web_monitoring_user_agent.strip()
+        )
         _validate(self)
 
 
@@ -256,9 +259,7 @@ def _coerce_origins(value: object) -> tuple[str, ...]:
         items = list(value)
     else:
         raise ValueError(f"Invalid github_allowed_api_origins value: {value!r}")
-    origins = tuple(
-        normalize_origin(str(item).strip()) for item in items if str(item).strip()
-    )
+    origins = tuple(normalize_origin(str(item).strip()) for item in items if str(item).strip())
     if not origins:
         raise ValueError("github_allowed_api_origins must not be empty")
     return origins
@@ -300,9 +301,7 @@ def _validate_values(settings: Settings) -> None:
     except ValueError as exc:
         raise ValueError("host must be a loopback IP address") from exc
     mapped = getattr(bind_address, "ipv4_mapped", None)
-    if not bind_address.is_loopback and not (
-        mapped is not None and mapped.is_loopback
-    ):
+    if not bind_address.is_loopback and not (mapped is not None and mapped.is_loopback):
         raise ValueError("host must be a loopback IP address")
     if not 1 <= settings.port <= 65535:
         raise ValueError(f"port must be between 1 and 65535, got {settings.port}")
@@ -390,10 +389,7 @@ def _validate_github(settings: Settings) -> None:
         raise ValueError("github_app_id must contain only digits")
     if settings.github_installation_id is None or settings.github_installation_id <= 0:
         raise ValueError("github_installation_id is required when github_enabled=True")
-    if (
-        settings.github_private_key_path is None
-        or not settings.github_private_key_path.is_file()
-    ):
+    if settings.github_private_key_path is None or not settings.github_private_key_path.is_file():
         raise ValueError("github_private_key_path must point to a readable private key file")
     try:
         mode = stat.S_IMODE(settings.github_private_key_path.stat().st_mode)

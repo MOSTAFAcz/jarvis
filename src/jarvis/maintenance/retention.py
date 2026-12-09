@@ -139,7 +139,8 @@ def run_retention(
         logger.exception("event=retention.web_monitoring_cleanup.error")
     else:
         logger.info(
-            "event=retention.web_monitoring_cleanup.done retention_days=%d checks_deleted=%d findings_deleted=%d",
+            "event=retention.web_monitoring_cleanup.done "
+            "retention_days=%d checks_deleted=%d findings_deleted=%d",
             WEB_MONITORING_RETENTION_DAYS,
             web_checks_deleted,
             web_findings_deleted,
@@ -213,7 +214,8 @@ def main(
         return 1
 
     logger.info(
-        "event=retention.completed github_events_deleted=%d notifications_deleted=%d web_checks_deleted=%d web_findings_deleted=%d",
+        "event=retention.completed github_events_deleted=%d notifications_deleted=%d "
+        "web_checks_deleted=%d web_findings_deleted=%d",
         outcome.github_events_deleted,
         outcome.notifications_deleted,
         outcome.web_checks_deleted,

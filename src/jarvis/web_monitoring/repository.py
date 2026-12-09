@@ -86,8 +86,12 @@ def _monitor_row(row: Mapping[str, Any]) -> WebMonitor:
         last_status=str(row["last_status"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
-        lease_until=str(row["lease_until"]) if "lease_until" in keys and row["lease_until"] is not None else None,
-        lease_owner=str(row["lease_owner"]) if "lease_owner" in keys and row["lease_owner"] is not None else None,
+        lease_until=str(row["lease_until"])
+        if "lease_until" in keys and row["lease_until"] is not None
+        else None,
+        lease_owner=str(row["lease_owner"])
+        if "lease_owner" in keys and row["lease_owner"] is not None
+        else None,
     )
 
 
@@ -227,9 +231,10 @@ def create_monitor(database: Database, monitor: WebMonitor) -> WebMonitor:
 def load_monitor(database: Database, monitor_id: int) -> WebMonitor | None:
     with database.connection() as connection:
         row = connection.execute(
-            "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
-            "expected_status_min, expected_status_max, max_bytes, max_redirects, headers_json, "
-            "content_hash_algo, next_run_at, last_status, created_at, updated_at, lease_until, lease_owner "
+            "SELECT id, name, url, enabled, mode, selector, interval_seconds, "
+            "timeout_seconds, expected_status_min, expected_status_max, max_bytes, "
+            "max_redirects, headers_json, content_hash_algo, next_run_at, last_status, "
+            "created_at, updated_at, lease_until, lease_owner "
             "FROM web_monitors WHERE id = ?",
             (monitor_id,),
         ).fetchone()
@@ -255,9 +260,10 @@ def list_monitors(
             ).fetchone()["count"]
         )
         rows = connection.execute(
-            "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
-            "expected_status_min, expected_status_max, max_bytes, max_redirects, headers_json, "
-            "content_hash_algo, next_run_at, last_status, created_at, updated_at, lease_until, lease_owner "
+            "SELECT id, name, url, enabled, mode, selector, interval_seconds, "
+            "timeout_seconds, expected_status_min, expected_status_max, max_bytes, "
+            "max_redirects, headers_json, content_hash_algo, next_run_at, last_status, "
+            "created_at, updated_at, lease_until, lease_owner "
             f"FROM web_monitors {where} ORDER BY id LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
@@ -272,9 +278,10 @@ def list_due_monitors(
     stamp = timestamp(now)
     with database.connection() as connection:
         rows = connection.execute(
-            "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
-            "expected_status_min, expected_status_max, max_bytes, max_redirects, headers_json, "
-            "content_hash_algo, next_run_at, last_status, created_at, updated_at, lease_until, lease_owner "
+            "SELECT id, name, url, enabled, mode, selector, interval_seconds, "
+            "timeout_seconds, expected_status_min, expected_status_max, max_bytes, "
+            "max_redirects, headers_json, content_hash_algo, next_run_at, last_status, "
+            "created_at, updated_at, lease_until, lease_owner "
             "FROM web_monitors WHERE enabled = 1 AND next_run_at <= ? "
             "AND (lease_until IS NULL OR lease_until <= ?) "
             "ORDER BY next_run_at, id LIMIT ?",
@@ -333,9 +340,10 @@ def claim_due_monitor(
             ),
         )
         claimed = connection.execute(
-            "SELECT id, name, url, enabled, mode, selector, interval_seconds, timeout_seconds, "
-            "expected_status_min, expected_status_max, max_bytes, max_redirects, headers_json, "
-            "content_hash_algo, next_run_at, last_status, created_at, updated_at, lease_until, lease_owner "
+            "SELECT id, name, url, enabled, mode, selector, interval_seconds, "
+            "timeout_seconds, expected_status_min, expected_status_max, max_bytes, "
+            "max_redirects, headers_json, content_hash_algo, next_run_at, last_status, "
+            "created_at, updated_at, lease_until, lease_owner "
             "FROM web_monitors WHERE id = ?",
             (monitor_id,),
         ).fetchone()
@@ -413,9 +421,10 @@ def save_check(database: Database, check: WebCheck) -> WebCheck:
         raise ValueError("attempt must be >= 1")
     with database.connection() as connection:
         cursor = connection.execute(
-            "INSERT INTO web_checks (monitor_id, started_at, finished_at, result, http_status, "
-            "latency_ms, final_url, content_hash, content_length, error_kind, error_detail, "
-            "response_fingerprint, worker_id, attempt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO web_checks (monitor_id, started_at, finished_at, result, "
+            "http_status, latency_ms, final_url, content_hash, content_length, "
+            "error_kind, error_detail, response_fingerprint, worker_id, attempt) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 check.monitor_id,
                 check.started_at,
@@ -435,8 +444,9 @@ def save_check(database: Database, check: WebCheck) -> WebCheck:
         )
         check_id = int(cursor.lastrowid)
         row = connection.execute(
-            "SELECT id, monitor_id, started_at, finished_at, result, http_status, latency_ms, final_url, "
-            "content_hash, content_length, error_kind, error_detail, response_fingerprint, worker_id, attempt "
+            "SELECT id, monitor_id, started_at, finished_at, result, http_status, "
+            "latency_ms, final_url, content_hash, content_length, error_kind, "
+            "error_detail, response_fingerprint, worker_id, attempt "
             "FROM web_checks WHERE id = ?",
             (check_id,),
         ).fetchone()
@@ -449,8 +459,9 @@ def save_check(database: Database, check: WebCheck) -> WebCheck:
 def load_check(database: Database, check_id: int) -> WebCheck | None:
     with database.connection() as connection:
         row = connection.execute(
-            "SELECT id, monitor_id, started_at, finished_at, result, http_status, latency_ms, final_url, "
-            "content_hash, content_length, error_kind, error_detail, response_fingerprint, worker_id, attempt "
+            "SELECT id, monitor_id, started_at, finished_at, result, http_status, "
+            "latency_ms, final_url, content_hash, content_length, error_kind, "
+            "error_detail, response_fingerprint, worker_id, attempt "
             "FROM web_checks WHERE id = ?",
             (check_id,),
         ).fetchone()
@@ -487,8 +498,9 @@ def list_checks(
             ).fetchone()["count"]
         )
         rows = connection.execute(
-            "SELECT id, monitor_id, started_at, finished_at, result, http_status, latency_ms, final_url, "
-            "content_hash, content_length, error_kind, error_detail, response_fingerprint, worker_id, attempt "
+            "SELECT id, monitor_id, started_at, finished_at, result, http_status, "
+            "latency_ms, final_url, content_hash, content_length, error_kind, "
+            "error_detail, response_fingerprint, worker_id, attempt "
             f"FROM web_checks {where} ORDER BY id DESC LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
@@ -498,17 +510,23 @@ def list_checks(
 def upsert_monitor_state(database: Database, state: WebMonitorState) -> WebMonitorState:
     with database.connection() as connection:
         connection.execute(
-            "INSERT INTO web_monitor_state (monitor_id, last_check_at, last_success_at, last_failure_at, "
-            "consecutive_failures, consecutive_successes, last_http_status, last_latency_ms, last_error, "
-            "last_content_hash, last_etag, last_modified, last_snapshot_excerpt, updated_at) "
+            "INSERT INTO web_monitor_state (monitor_id, last_check_at, last_success_at, "
+            "last_failure_at, consecutive_failures, consecutive_successes, "
+            "last_http_status, last_latency_ms, last_error, last_content_hash, "
+            "last_etag, last_modified, last_snapshot_excerpt, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(monitor_id) DO UPDATE SET "
             "last_check_at=excluded.last_check_at, last_success_at=excluded.last_success_at, "
-            "last_failure_at=excluded.last_failure_at, consecutive_failures=excluded.consecutive_failures, "
-            "consecutive_successes=excluded.consecutive_successes, last_http_status=excluded.last_http_status, "
-            "last_latency_ms=excluded.last_latency_ms, last_error=excluded.last_error, "
-            "last_content_hash=excluded.last_content_hash, last_etag=excluded.last_etag, "
-            "last_modified=excluded.last_modified, last_snapshot_excerpt=excluded.last_snapshot_excerpt, "
+            "last_failure_at=excluded.last_failure_at, "
+            "consecutive_failures=excluded.consecutive_failures, "
+            "consecutive_successes=excluded.consecutive_successes, "
+            "last_http_status=excluded.last_http_status, "
+            "last_latency_ms=excluded.last_latency_ms, "
+            "last_error=excluded.last_error, "
+            "last_content_hash=excluded.last_content_hash, "
+            "last_etag=excluded.last_etag, "
+            "last_modified=excluded.last_modified, "
+            "last_snapshot_excerpt=excluded.last_snapshot_excerpt, "
             "updated_at=excluded.updated_at",
             (
                 state.monitor_id,
@@ -528,9 +546,10 @@ def upsert_monitor_state(database: Database, state: WebMonitorState) -> WebMonit
             ),
         )
         row = connection.execute(
-            "SELECT monitor_id, last_check_at, last_success_at, last_failure_at, consecutive_failures, "
-            "consecutive_successes, last_http_status, last_latency_ms, last_error, last_content_hash, "
-            "last_etag, last_modified, last_snapshot_excerpt, updated_at "
+            "SELECT monitor_id, last_check_at, last_success_at, last_failure_at, "
+            "consecutive_failures, consecutive_successes, last_http_status, "
+            "last_latency_ms, last_error, last_content_hash, last_etag, last_modified, "
+            "last_snapshot_excerpt, updated_at "
             "FROM web_monitor_state WHERE monitor_id = ?",
             (state.monitor_id,),
         ).fetchone()
@@ -543,9 +562,10 @@ def upsert_monitor_state(database: Database, state: WebMonitorState) -> WebMonit
 def load_monitor_state(database: Database, monitor_id: int) -> WebMonitorState | None:
     with database.connection() as connection:
         row = connection.execute(
-            "SELECT monitor_id, last_check_at, last_success_at, last_failure_at, consecutive_failures, "
-            "consecutive_successes, last_http_status, last_latency_ms, last_error, last_content_hash, "
-            "last_etag, last_modified, last_snapshot_excerpt, updated_at "
+            "SELECT monitor_id, last_check_at, last_success_at, last_failure_at, "
+            "consecutive_failures, consecutive_successes, last_http_status, "
+            "last_latency_ms, last_error, last_content_hash, last_etag, last_modified, "
+            "last_snapshot_excerpt, updated_at "
             "FROM web_monitor_state WHERE monitor_id = ?",
             (monitor_id,),
         ).fetchone()
@@ -564,7 +584,7 @@ def save_finding(database: Database, finding: WebFinding) -> WebFinding:
     _json_text(finding.details_json, "details_json")
     with database.connection() as connection:
         cursor = connection.execute(
-            "INSERT INTO web_findings (monitor_id, check_id, kind, severity_hint, summary, details_json, "
+            "INSERT INTO web_findings (monitor_id, check_id, kind, severity_hint, summary, details_json, "  # noqa: E501
             "dedupe_key, created_at, notified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 finding.monitor_id,
@@ -580,7 +600,7 @@ def save_finding(database: Database, finding: WebFinding) -> WebFinding:
         )
         finding_id = int(cursor.lastrowid)
         row = connection.execute(
-            "SELECT id, monitor_id, check_id, kind, severity_hint, summary, details_json, dedupe_key, created_at, notified_at "
+            "SELECT id, monitor_id, check_id, kind, severity_hint, summary, details_json, dedupe_key, created_at, notified_at "  # noqa: E501
             "FROM web_findings WHERE id = ?",
             (finding_id,),
         ).fetchone()
@@ -620,7 +640,7 @@ def list_findings(
             ).fetchone()["count"]
         )
         rows = connection.execute(
-            "SELECT id, monitor_id, check_id, kind, severity_hint, summary, details_json, dedupe_key, created_at, notified_at "
+            "SELECT id, monitor_id, check_id, kind, severity_hint, summary, details_json, dedupe_key, created_at, notified_at "  # noqa: E501
             f"FROM web_findings {where} ORDER BY id DESC LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
@@ -638,7 +658,9 @@ def mark_finding_notified(database: Database, finding_id: int, *, now: str | Non
 
 
 def finding_exists(database: Database, *, monitor_id: int, dedupe_key: str) -> bool:
-    return load_finding_by_dedupe(database, monitor_id=monitor_id, dedupe_key=dedupe_key) is not None
+    return (
+        load_finding_by_dedupe(database, monitor_id=monitor_id, dedupe_key=dedupe_key) is not None
+    )
 
 
 def load_finding_by_dedupe(
@@ -646,7 +668,7 @@ def load_finding_by_dedupe(
 ) -> WebFinding | None:
     with database.connection() as connection:
         row = connection.execute(
-            "SELECT id, monitor_id, check_id, kind, severity_hint, summary, details_json, dedupe_key, created_at, notified_at "
+            "SELECT id, monitor_id, check_id, kind, severity_hint, summary, details_json, dedupe_key, created_at, notified_at "  # noqa: E501
             "FROM web_findings WHERE monitor_id = ? AND dedupe_key = ? LIMIT 1",
             (monitor_id, dedupe_key),
         ).fetchone()
@@ -665,7 +687,9 @@ def insert_audit(
     stamp = timestamp(now)
     with database.connection() as connection:
         cursor = connection.execute(
-            "INSERT INTO web_audit (monitor_id, check_id, outcome, detail, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO web_audit ("
+            "monitor_id, check_id, outcome, detail, created_at"
+            ") VALUES (?, ?, ?, ?, ?)",
             (
                 monitor_id,
                 check_id,
@@ -679,7 +703,13 @@ def insert_audit(
 
 
 def web_monitoring_schema_ready(database: Database) -> bool:
-    required = {"web_monitors", "web_monitor_state", "web_checks", "web_findings", "web_audit"}
+    required = {
+        "web_monitors",
+        "web_monitor_state",
+        "web_checks",
+        "web_findings",
+        "web_audit",
+    }
     with database.connection() as connection:
         rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
     return required.issubset({str(row["name"]) for row in rows})
@@ -726,7 +756,7 @@ def retention_cleanup_web_monitoring(
     stamp = timestamp(now)
     cutoff = timestamp(datetime.fromisoformat(stamp) - timedelta(days=older_than_days))
     with database.connection() as connection:
-        # Only delete old findings that have already been notified. Never touch audit/monitors/state.
+        # Only delete old notified findings. Never touch audit/monitors/state.
         finding_cur = connection.execute(
             "DELETE FROM web_findings WHERE created_at < ? AND notified_at IS NOT NULL",
             (cutoff,),

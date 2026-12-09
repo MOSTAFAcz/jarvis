@@ -66,7 +66,8 @@ def migrate(connection: sqlite3.Connection, migrations_dir: Path) -> int:
                     connection.execute(statement)
                 except sqlite3.OperationalError as exc:
                     msg = str(exc).lower()
-                    if "duplicate column name" in msg and statement.lstrip().upper().startswith("ALTER TABLE"):
+                    upper = statement.lstrip().upper()
+                    if "duplicate column name" in msg and upper.startswith("ALTER TABLE"):
                         # idempotent retry safety for additive column migrations
                         pass
                     else:
