@@ -327,7 +327,7 @@ def _write_fakebin(tmp_path: Path) -> Path:
     return fake_bin
 
 
-def _initialize_sandbox(tmp_path: Path, *, schema_version: int = 9) -> Path:
+def _initialize_sandbox(tmp_path: Path, *, schema_version: int = 10) -> Path:
     sandbox = tmp_path / "pi"
     for directory in (
         sandbox / "etc/jarvis",
@@ -359,7 +359,7 @@ def _initialize_sandbox(tmp_path: Path, *, schema_version: int = 9) -> Path:
         ):
             connection.executescript((migrations / name).read_text(encoding="utf-8"))
         connection.execute("PRAGMA user_version = 4")
-    elif schema_version == 9:
+    elif schema_version == 10:
         for name in (
             "001_init.sql",
             "002_github.sql",
@@ -370,9 +370,10 @@ def _initialize_sandbox(tmp_path: Path, *, schema_version: int = 9) -> Path:
             "007_discord_hardening.sql",
             "008_web_monitoring.sql",
             "009_web_monitoring_leases.sql",
+    "010_web_monitoring_incident_analyses.sql",
         ):
             connection.executescript((migrations / name).read_text(encoding="utf-8"))
-        connection.execute("PRAGMA user_version = 9")
+        connection.execute("PRAGMA user_version = 10")
     else:
         raise AssertionError(f"unsupported sandbox schema version: {schema_version}")
     connection.commit()
@@ -389,7 +390,7 @@ def _run_deploy(
     fail_migration: bool = False,
     fail_migration_sql: str | None = None,
     fail_next_cleanup: bool = False,
-    schema_version: int = 9,
+    schema_version: int = 10,
 ) -> tuple[subprocess.CompletedProcess[str], Path, dict[str, dict[str, bool]]]:
     fake_bin = _write_fakebin(tmp_path)
     sandbox = _initialize_sandbox(tmp_path, schema_version=schema_version)
@@ -448,7 +449,7 @@ def test_deploy_executes_real_script_with_discord_policy(
     combined = result.stdout + result.stderr
     assert result.returncode == 0, combined
     assert "deployment complete" in combined
-    assert "schema_version=9 integrity=ok schema_phase=9" in combined
+    assert "schema_version=10 integrity=ok schema_phase=10" in combined
     assert (
         sandbox / "opt/jarvis/src/jarvis/database/migrations/007_discord_hardening.sql"
     ).exists()
@@ -471,7 +472,7 @@ def test_deploy_rolls_back_health_failure_with_migrations_001_to_009(tmp_path: P
     combined = result.stdout + result.stderr
     assert result.returncode != 0
     assert "health/status checks failed" in combined
-    assert "rollback_verified db_version=9 phase=9" in combined
+    assert "rollback_verified db_version=10 phase=10" in combined
     assert "rollback mismatch: migrations" not in combined
     assert state["active"]["jarvis"] is True
     assert not list(sandbox.glob("opt/jarvis.next-*"))
@@ -486,7 +487,7 @@ def test_deploy_rolls_back_migration_failure(tmp_path: Path) -> None:
     combined = result.stdout + result.stderr
     assert result.returncode != 0
     assert "simulated migration failure" in combined
-    assert "rollback_verified db_version=9 phase=9" in combined
+    assert "rollback_verified db_version=10 phase=10" in combined
     assert state["active"]["jarvis"] is True
     assert not list(sandbox.glob("opt/jarvis.next-*"))
     assert not list(sandbox.glob("opt/jarvis.prev-*"))
@@ -550,7 +551,7 @@ def test_cleanup_continues_after_next_release_removal_fails(tmp_path: Path) -> N
     assert result.returncode != 0
     assert "simulated migration failure" in combined
     assert "cleanup failed:" in combined
-    assert "rollback_verified db_version=9 phase=9" in combined
+    assert "rollback_verified db_version=10 phase=10" in combined
     assert not list(sandbox.glob("opt/jarvis.next-*.upload"))
     assert not list(sandbox.glob("opt/jarvis.prev-*"))
     remaining = [

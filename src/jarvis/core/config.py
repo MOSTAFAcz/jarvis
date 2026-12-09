@@ -103,6 +103,8 @@ _ENV_KEYS: dict[str, str] = {
         "web_monitoring_lease_seconds",
         "web_monitoring_max_concurrency",
         "web_monitoring_max_attempts",
+        "discord_enabled",
+        "discord_channel_id",
     )
 }
 
@@ -147,6 +149,8 @@ class Settings:
     web_monitoring_lease_seconds: int = 120
     web_monitoring_max_concurrency: int = 2
     web_monitoring_max_attempts: int = 3
+    discord_enabled: bool = False
+    discord_channel_id: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -365,6 +369,11 @@ def _validate_values(settings: Settings) -> None:
         raise ValueError("web_monitoring_max_concurrency must be between 1 and 8")
     if not 1 <= settings.web_monitoring_max_attempts <= 10:
         raise ValueError("web_monitoring_max_attempts must be between 1 and 10")
+    discord_channel = str(settings.discord_channel_id).strip()
+    if discord_channel and not discord_channel.isdigit():
+        raise ValueError("discord_channel_id must be a numeric Discord channel ID")
+    if settings.discord_enabled and not discord_channel:
+        raise ValueError("discord_channel_id is required when discord_enabled=True")
 
 
 def _validate(settings: Settings) -> None:
@@ -446,6 +455,8 @@ def load_settings(
         "web_monitoring_lease_seconds": 120,
         "web_monitoring_max_concurrency": 2,
         "web_monitoring_max_attempts": 3,
+        "discord_enabled": False,
+        "discord_channel_id": "",
     }
     if path is not None:
         values.update(_read_toml(path))
@@ -538,6 +549,8 @@ def load_settings(
         web_monitoring_max_attempts=_coerce_required_int(
             values["web_monitoring_max_attempts"], "web_monitoring_max_attempts"
         ),
+        discord_enabled=_coerce_bool(values["discord_enabled"], "discord_enabled"),
+        discord_channel_id=str(values["discord_channel_id"]).strip(),
     )
     _validate(settings)
     return settings

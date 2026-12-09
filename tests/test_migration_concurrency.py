@@ -84,12 +84,12 @@ def _run_concurrent_initialize(database_path: Path, workers: int) -> list[Except
 
 def _assert_schema_current(database_path: Path) -> None:
     with Database(database_path).connection() as connection:
-        assert current_version(connection) == 9
+        assert current_version(connection) == 10
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         phase = connection.execute(
             "SELECT value FROM app_meta WHERE key = 'schema_phase'"
         ).fetchone()
-        assert phase is not None and str(phase[0]) == "9"
+        assert phase is not None and str(phase[0]) == "10"
         tables = {
             str(row[0])
             for row in connection.execute(

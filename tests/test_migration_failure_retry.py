@@ -64,10 +64,10 @@ def test_migrate_idempotent_on_already_current(tmp_path: Path) -> None:
     con = db.connect()
     try:
         v1 = current_version(con)
-        assert v1 == 9
+        assert v1 == 10
         # run migrate again (should be no-op)
         migrate(con, Path(__file__).resolve().parents[1] / "src/jarvis/database/migrations")
-        assert current_version(con) == 9
+        assert current_version(con) == 10
     finally:
         con.close()
 
@@ -219,12 +219,12 @@ def test_full_migration_chain_keeps_user_version_and_schema_phase_consistent(
     database.initialize()
     con = database.connect()
     try:
-        assert current_version(con) == 9
+        assert current_version(con) == 10
         phase = con.execute(
             "SELECT value FROM app_meta WHERE key='schema_phase'"
         ).fetchone()
         assert phase is not None
-        assert str(phase[0]) == "9"
+        assert str(phase[0]) == "10"
     finally:
         con.close()
 

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from jarvis.analysis.ollama import OllamaClient
+from jarvis.analysis.web_monitoring import WebMonitoringAnalyzer
 from jarvis.core.logging import get_logger
 from jarvis.core.redaction import redact_text
 from jarvis.database.database import Database
+from jarvis.notifications.models import Priority
 from jarvis.notifications.service import NotificationEngine
 
 from . import repository as repo
@@ -40,6 +44,17 @@ def _backoff_seconds(failures: int, interval_seconds: int) -> float:
     exp = min(max(failures - 1, 0), 5)
     delay = min(3600.0, base * (2**exp))
     return delay + random.uniform(0, min(30.0, delay / 10))
+
+
+_PRIORITY_RANK = {Priority.P3: 1, Priority.P2: 2, Priority.P1: 3}
+
+
+def _priority_from_severity(severity: str) -> Priority:
+    if severity == "critical":
+        return Priority.P1
+    if severity in {"high", "medium"}:
+        return Priority.P2
+    return Priority.P3
 
 
 def _classify_error(exc: Exception) -> tuple[str, str, bool, bool]:
@@ -80,11 +95,13 @@ def process_monitor(
     robots_policy: RobotsPolicy | None = None,
     max_attempts: int = 3,
     lease_seconds: int = 120,
+    ollama_client: OllamaClient | None = None,
 ) -> None:
     robots = robots_policy or RobotsPolicy(
         user_agent=getattr(monitor, "user_agent", "JarvisWebMonitor/1.0")
     )
     state = repo.load_monitor_state(database, int(monitor.id))
+    analyzer = WebMonitoringAnalyzer(database, client=ollama_client)
     started = _now()
     http_status = None
     latency_ms = None
@@ -287,11 +304,38 @@ def process_monitor(
             target = saved
         else:
             target = existing
+
+        # Incident analysis (WP-10B): analyze finding before notification.
+        analysis = None
+        if notifier is not None and target.notified_at is None:
+            analysis = analyzer.analyze_finding(
+                finding_id=int(target.id),
+                monitor_id=int(monitor.id),
+                monitor_name=monitor.name,
+                monitor_url=monitor.url,
+                finding_kind=finding.kind,
+                finding_summary=finding.summary,
+                finding_details=finding.details,
+                previous_status=monitor.last_status,
+                http_status=http_status,
+                content_hash=content_hash,
+                error_kind=evaluation.error_kind,
+                error_detail=evaluation.error_detail,
+            )
+
         if notifier is not None and target.notified_at is None:
             try:
-                enqueue_findings(notifier, findings=[finding], now=finished)
+                effective_finding = finding
+                if analysis is not None and analysis.requires_human_attention:
+                    analyzed_priority = _priority_from_severity(analysis.severity)
+                    if (
+                        _PRIORITY_RANK[analyzed_priority]
+                        > _PRIORITY_RANK[finding.priority]
+                    ):
+                        effective_finding = replace(finding, priority=analyzed_priority)
+                enqueue_findings(notifier, findings=[effective_finding], now=finished)
                 repo.mark_finding_notified(database, int(target.id), now=finished)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 logger.exception("event=web_monitor.notify_error monitor_id=%s", monitor.id)
 
     if evaluation.result in {"failed"} and not blocked:

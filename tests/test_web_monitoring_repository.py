@@ -68,7 +68,7 @@ def test_migration_007_to_008_preserves_data(settings) -> None:
 
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 9
+        assert current_version(connection) == 10
         assert connection.execute("SELECT COUNT(*) FROM github_events").fetchone()[0] == 1
         tables = {
             row[0]
@@ -388,7 +388,7 @@ CREATE TABLE web_monitors (
         connection.commit()
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 9
+        assert current_version(connection) == 10
         cols = {row[1] for row in connection.execute("PRAGMA table_info(web_monitors)")}
         assert {"lease_until", "lease_owner"} <= cols
         row = connection.execute(
