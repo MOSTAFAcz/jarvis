@@ -115,11 +115,11 @@ def test_migration_006_preserves_m7_data(settings: Settings) -> None:
     database.initialize()
 
     with database.connection() as connection:
-        assert current_version(connection) == 7
+        assert current_version(connection) == 10
         phase = connection.execute(
             "SELECT value FROM app_meta WHERE key = 'schema_phase'"
         ).fetchone()[0]
-        assert phase == "7"
+        assert phase == "10"
         tables = {
             str(row[0])
             for row in connection.execute(
@@ -160,11 +160,11 @@ def test_migration_007_preserves_m8_delivery(settings: Settings) -> None:
     engine.database.initialize()
 
     with engine.database.connection() as connection:
-        assert current_version(connection) == 7
+        assert current_version(connection) == 10
         phase = connection.execute(
             "SELECT value FROM app_meta WHERE key = 'schema_phase'"
         ).fetchone()[0]
-        assert phase == "7"
+        assert phase == "10"
     delivery = _rows(engine.database, "notification_deliveries")[0]
     assert delivery["state"] == "sent"
     assert delivery["message_id"] == "null-1"

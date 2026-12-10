@@ -55,6 +55,7 @@ def normalize_ollama_base_url(value: object) -> str:
     suffix = f":{port}" if port is not None else ""
     return f"http://{host}{suffix}"
 
+
 _TOML_KEYS: dict[tuple[str, str], str] = {
     ("app", "name"): "app_name",
     ("app", "log_level"): "log_level",
@@ -91,6 +92,19 @@ _ENV_KEYS: dict[str, str] = {
         "ollama_model",
         "ollama_timeout_seconds",
         "ollama_max_response_bytes",
+        "web_monitoring_enabled",
+        "web_monitoring_worker_enabled",
+        "web_monitoring_default_timeout_seconds",
+        "web_monitoring_max_bytes",
+        "web_monitoring_max_redirects",
+        "web_monitoring_min_interval_seconds",
+        "web_monitoring_user_agent",
+        "web_monitoring_poll_seconds",
+        "web_monitoring_lease_seconds",
+        "web_monitoring_max_concurrency",
+        "web_monitoring_max_attempts",
+        "discord_enabled",
+        "discord_channel_id",
     )
 }
 
@@ -124,6 +138,19 @@ class Settings:
     ollama_model: str = "llama3.2:3b"
     ollama_timeout_seconds: float = 30.0
     ollama_max_response_bytes: int = 65536
+    web_monitoring_enabled: bool = False
+    web_monitoring_worker_enabled: bool = False
+    web_monitoring_default_timeout_seconds: float = 10.0
+    web_monitoring_max_bytes: int = 262144
+    web_monitoring_max_redirects: int = 3
+    web_monitoring_min_interval_seconds: int = 60
+    web_monitoring_user_agent: str = "JarvisWebMonitor/1.0"
+    web_monitoring_poll_seconds: float = 15.0
+    web_monitoring_lease_seconds: int = 120
+    web_monitoring_max_concurrency: int = 2
+    web_monitoring_max_attempts: int = 3
+    discord_enabled: bool = False
+    discord_channel_id: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -136,6 +163,9 @@ class Settings:
         object.__setattr__(self, "ollama_model", self.ollama_model.strip())
         if self.github_app_id is not None:
             object.__setattr__(self, "github_app_id", self.github_app_id.strip())
+        object.__setattr__(
+            self, "web_monitoring_user_agent", self.web_monitoring_user_agent.strip()
+        )
         _validate(self)
 
 
@@ -233,9 +263,7 @@ def _coerce_origins(value: object) -> tuple[str, ...]:
         items = list(value)
     else:
         raise ValueError(f"Invalid github_allowed_api_origins value: {value!r}")
-    origins = tuple(
-        normalize_origin(str(item).strip()) for item in items if str(item).strip()
-    )
+    origins = tuple(normalize_origin(str(item).strip()) for item in items if str(item).strip())
     if not origins:
         raise ValueError("github_allowed_api_origins must not be empty")
     return origins
@@ -277,9 +305,7 @@ def _validate_values(settings: Settings) -> None:
     except ValueError as exc:
         raise ValueError("host must be a loopback IP address") from exc
     mapped = getattr(bind_address, "ipv4_mapped", None)
-    if not bind_address.is_loopback and not (
-        mapped is not None and mapped.is_loopback
-    ):
+    if not bind_address.is_loopback and not (mapped is not None and mapped.is_loopback):
         raise ValueError("host must be a loopback IP address")
     if not 1 <= settings.port <= 65535:
         raise ValueError(f"port must be between 1 and 65535, got {settings.port}")
@@ -320,6 +346,34 @@ def _validate_values(settings: Settings) -> None:
                 "github_job_lease_seconds must be at least "
                 f"{minimum_lease} for the configured API and Ollama timeouts"
             )
+    if settings.web_monitoring_worker_enabled and not settings.web_monitoring_enabled:
+        raise ValueError("web_monitoring_worker_enabled requires web_monitoring_enabled=True")
+    _require_finite_positive(
+        settings.web_monitoring_default_timeout_seconds,
+        "web_monitoring_default_timeout_seconds",
+    )
+    if settings.web_monitoring_max_bytes < 1:
+        raise ValueError("web_monitoring_max_bytes must be positive")
+    if not 0 <= settings.web_monitoring_max_redirects <= 10:
+        raise ValueError("web_monitoring_max_redirects must be between 0 and 10")
+    if settings.web_monitoring_min_interval_seconds < 60:
+        raise ValueError("web_monitoring_min_interval_seconds must be at least 60")
+    if not settings.web_monitoring_user_agent:
+        raise ValueError("web_monitoring_user_agent must not be empty")
+    if len(settings.web_monitoring_user_agent) > 200:
+        raise ValueError("web_monitoring_user_agent must be at most 200 characters")
+    _require_finite_positive(settings.web_monitoring_poll_seconds, "web_monitoring_poll_seconds")
+    if settings.web_monitoring_lease_seconds < 30:
+        raise ValueError("web_monitoring_lease_seconds must be at least 30")
+    if not 1 <= settings.web_monitoring_max_concurrency <= 8:
+        raise ValueError("web_monitoring_max_concurrency must be between 1 and 8")
+    if not 1 <= settings.web_monitoring_max_attempts <= 10:
+        raise ValueError("web_monitoring_max_attempts must be between 1 and 10")
+    discord_channel = str(settings.discord_channel_id).strip()
+    if discord_channel and not discord_channel.isdigit():
+        raise ValueError("discord_channel_id must be a numeric Discord channel ID")
+    if settings.discord_enabled and not discord_channel:
+        raise ValueError("discord_channel_id is required when discord_enabled=True")
 
 
 def _validate(settings: Settings) -> None:
@@ -344,10 +398,7 @@ def _validate_github(settings: Settings) -> None:
         raise ValueError("github_app_id must contain only digits")
     if settings.github_installation_id is None or settings.github_installation_id <= 0:
         raise ValueError("github_installation_id is required when github_enabled=True")
-    if (
-        settings.github_private_key_path is None
-        or not settings.github_private_key_path.is_file()
-    ):
+    if settings.github_private_key_path is None or not settings.github_private_key_path.is_file():
         raise ValueError("github_private_key_path must point to a readable private key file")
     try:
         mode = stat.S_IMODE(settings.github_private_key_path.stat().st_mode)
@@ -393,6 +444,19 @@ def load_settings(
         "ollama_model": "llama3.2:3b",
         "ollama_timeout_seconds": 30.0,
         "ollama_max_response_bytes": 65536,
+        "web_monitoring_enabled": False,
+        "web_monitoring_worker_enabled": False,
+        "web_monitoring_default_timeout_seconds": 10.0,
+        "web_monitoring_max_bytes": 262144,
+        "web_monitoring_max_redirects": 3,
+        "web_monitoring_min_interval_seconds": 60,
+        "web_monitoring_user_agent": "JarvisWebMonitor/1.0",
+        "web_monitoring_poll_seconds": 15.0,
+        "web_monitoring_lease_seconds": 120,
+        "web_monitoring_max_concurrency": 2,
+        "web_monitoring_max_attempts": 3,
+        "discord_enabled": False,
+        "discord_channel_id": "",
     }
     if path is not None:
         values.update(_read_toml(path))
@@ -452,6 +516,41 @@ def load_settings(
         ollama_max_response_bytes=_coerce_required_int(
             values["ollama_max_response_bytes"], "ollama_max_response_bytes"
         ),
+        web_monitoring_enabled=_coerce_bool(
+            values["web_monitoring_enabled"], "web_monitoring_enabled"
+        ),
+        web_monitoring_worker_enabled=_coerce_bool(
+            values["web_monitoring_worker_enabled"], "web_monitoring_worker_enabled"
+        ),
+        web_monitoring_default_timeout_seconds=_coerce_float(
+            values["web_monitoring_default_timeout_seconds"],
+            "web_monitoring_default_timeout_seconds",
+        ),
+        web_monitoring_max_bytes=_coerce_required_int(
+            values["web_monitoring_max_bytes"], "web_monitoring_max_bytes"
+        ),
+        web_monitoring_max_redirects=_coerce_required_int(
+            values["web_monitoring_max_redirects"], "web_monitoring_max_redirects"
+        ),
+        web_monitoring_min_interval_seconds=_coerce_required_int(
+            values["web_monitoring_min_interval_seconds"],
+            "web_monitoring_min_interval_seconds",
+        ),
+        web_monitoring_user_agent=str(values["web_monitoring_user_agent"]),
+        web_monitoring_poll_seconds=_coerce_float(
+            values["web_monitoring_poll_seconds"], "web_monitoring_poll_seconds"
+        ),
+        web_monitoring_lease_seconds=_coerce_required_int(
+            values["web_monitoring_lease_seconds"], "web_monitoring_lease_seconds"
+        ),
+        web_monitoring_max_concurrency=_coerce_required_int(
+            values["web_monitoring_max_concurrency"], "web_monitoring_max_concurrency"
+        ),
+        web_monitoring_max_attempts=_coerce_required_int(
+            values["web_monitoring_max_attempts"], "web_monitoring_max_attempts"
+        ),
+        discord_enabled=_coerce_bool(values["discord_enabled"], "discord_enabled"),
+        discord_channel_id=str(values["discord_channel_id"]).strip(),
     )
     _validate(settings)
     return settings

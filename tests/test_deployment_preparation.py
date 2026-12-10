@@ -182,6 +182,9 @@ def test_migration_chain_is_contiguous_and_current() -> None:
         "005_incident_analysis.sql",
         "006_notifications.sql",
         "007_discord_hardening.sql",
+        "008_web_monitoring.sql",
+        "009_web_monitoring_leases.sql",
+    "010_web_monitoring_incident_analyses.sql",
     ]
     indexes = (migrations_dir / "004_queue_indexes.sql").read_text(encoding="utf-8")
     assert "CREATE INDEX IF NOT EXISTS idx_github_audit_delivery_outcome" in indexes
@@ -204,3 +207,19 @@ def test_migration_chain_is_contiguous_and_current() -> None:
     assert "claim_token" in hardening
     assert "discord_command_state" in hardening
     assert "UPDATE app_meta SET value = '7' WHERE key = 'schema_phase';" in hardening
+    web = (migrations_dir / "008_web_monitoring.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS web_monitors" in web
+    assert "CREATE TABLE IF NOT EXISTS web_checks" in web
+    assert "CREATE TABLE IF NOT EXISTS web_findings" in web
+    assert "CREATE TABLE IF NOT EXISTS web_audit" in web
+    assert "UPDATE app_meta SET value = '8' WHERE key = 'schema_phase';" in web
+    leases = (migrations_dir / "009_web_monitoring_leases.sql").read_text(encoding="utf-8")
+    assert "lease_until" in leases
+    assert "lease_owner" in leases
+    assert "UPDATE app_meta SET value = '9' WHERE key = 'schema_phase';" in leases
+    incidents = (
+        migrations_dir / "010_web_monitoring_incident_analyses.sql"
+    ).read_text(encoding="utf-8")
+    assert "finding_id" in incidents
+    assert "monitor_id" in incidents
+    assert "UPDATE app_meta SET value = '10' WHERE key = 'schema_phase';" in incidents

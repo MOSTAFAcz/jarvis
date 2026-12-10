@@ -16,16 +16,17 @@ def test_initialize_is_idempotent(settings: Settings) -> None:
     assert settings.db_path.is_file()
 
     with database.connection() as connection:
-        assert current_version(connection) == 7
-        rows = {row["key"]: row["value"] for row in connection.execute(
-            "SELECT key, value FROM app_meta"
-        )}
+        assert current_version(connection) == 10
+        rows = {
+            row["key"]: row["value"]
+            for row in connection.execute("SELECT key, value FROM app_meta")
+        }
         assert rows["initialized_by"] == "jarvis-phase-1"
-        assert rows["schema_phase"] == "7"
+        assert rows["schema_phase"] == "10"
 
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 7
+        assert current_version(connection) == 10
         assert connection.execute("SELECT COUNT(*) FROM app_meta").fetchone()[0] == 2
 
 
@@ -36,9 +37,7 @@ def test_queue_indexes_support_hot_queries(settings: Settings) -> None:
     with database.connection() as connection:
         indexes = {
             str(row["name"])
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'index'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
         }
         assert {
             "idx_github_jobs_claim",
@@ -79,18 +78,25 @@ def test_migration_004_upgrades_existing_v3_database(settings: Settings) -> None
             "idx_github_jobs_status_updated",
         ):
             connection.execute(f"DROP INDEX {index}")
+        # simulate a real v3-era DB (no web monitoring tables existed yet)
+        for table in (
+            "web_audit",
+            "web_findings",
+            "web_checks",
+            "web_monitor_state",
+            "web_monitors",
+        ):
+            connection.execute(f"DROP TABLE IF EXISTS {table}")
         connection.execute("UPDATE app_meta SET value = '3' WHERE key = 'schema_phase'")
         connection.execute("PRAGMA user_version = 3")
         connection.commit()
 
     database.initialize()
     with database.connection() as connection:
-        assert current_version(connection) == 7
+        assert current_version(connection) == 10
         indexes = {
             str(row["name"])
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'index'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
         }
         assert {
             "idx_github_audit_delivery_outcome",
@@ -101,7 +107,7 @@ def test_migration_004_upgrades_existing_v3_database(settings: Settings) -> None
         phase = connection.execute(
             "SELECT value FROM app_meta WHERE key = 'schema_phase'"
         ).fetchone()[0]
-        assert phase == "7"
+        assert phase == "10"
 
 
 def test_connection_pragmas(settings: Settings) -> None:
@@ -171,15 +177,10 @@ def test_github_schema_enforces_lease_state(settings: Settings) -> None:
     with database.connection() as connection:
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         assert {"github_events", "github_jobs", "github_audit"} <= tables
-        columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(github_jobs)")
-        }
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(github_jobs)")}
         assert {"worker_id", "lease_expires_at"} <= columns
 
         connection.execute(

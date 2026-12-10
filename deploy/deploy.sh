@@ -622,10 +622,13 @@ expected = {
     "005_incident_analysis.sql",
     "006_notifications.sql",
     "007_discord_hardening.sql",
+    "008_web_monitoring.sql",
+    "009_web_monitoring_leases.sql",
+    "010_web_monitoring_incident_analyses.sql",
 }
-assert version == 7, f"unexpected schema version: {version}"
+assert version == 10, f"unexpected schema version: {version}"
 assert integrity == "ok", f"integrity check failed: {integrity}"
-assert phase == "7", f"unexpected schema phase: {phase}"
+assert phase == "10", f"unexpected schema phase: {phase}"
 assert expected <= migrations, f"missing migrations: {sorted(expected - migrations)}"
 print(f"schema_version={version} integrity={integrity} schema_phase={phase}")
 connection.close()

@@ -277,7 +277,7 @@ Klíčová rozhodnutí a jejich zdůvodnění jsou v `docs/project/ADR.md`:
 ## Konkrétní postup rozšíření a závislosti
 
 1. **Před jakýmkoli monitorovacím kódem:** zbývá prohloubit `/status` a opravit adapter filter v notifikacích; validace `Settings` už byla opravena ve WP-09. Závislost: samostatný balíček, nikoli WP-02.
-2. **Web monitoring:** config → migrace 008 → `monitoring/web` → repository → worker lifecycle → local admin → notifikační helper → testy → aktualizace deploy validace. Žádná obecná monitorovací vrstva.
+2. **Web monitoring (WP-10A, implementováno/default off):** config+validace → migrace 008/009 → `web_monitoring/` (safety/fetch/robots/extract/diff/service/pipeline/repo) → worker+lifecycle → local read-only admin → outbox notifikace → testy → deploy/migration validace. Žádná obecná monitorovací vrstva.
 3. **Server/network monitoring:** analyzovat SSRF a oprávnění cílů, přidat vlastní tabulky a worker; sdílet pouze validační vzory a outbox.
 4. **AI rozšíření:**nové domény dostanou vlastní analýzy vázané na konkrétní check/probe; Ollama zůstane lokální.
 5. **Voice:** adapter filter → voice adapter/runner → lokální TTS → systemd unit a resource budget → bezpečnostní review; telefonie až samostatně.
