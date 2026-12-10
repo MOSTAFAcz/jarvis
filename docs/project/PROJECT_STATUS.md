@@ -54,6 +54,12 @@ Poslední ověření: 2026-12-08.
 - **WP-07A-1 (hotovo, commit `b711bac`)** – `retention_cleanup_notifications()` chrání `QUEUED` i `PROCESSING` deliveries, rozhodnutí i mazání běží v jedné `BEGIN IMMEDIATE` transakci, `notification_audit` se nikdy nemaže.
 - **WP-07A-2 (hotovo, commit `8e71821`)** – souběžná inicializace DB je serializována v migrátoru; `BEGIN IMMEDIATE`, re-check `user_version`, WAL retry; ověřeno deterministickými testy.
 - **WP-07A-3 (hotovo, commit `e7b1037`; doplněno ve WP-09 `1553adb`)** – runner je defaultně vypnutý, chrání pending/in-progress a audit. Původní commit sám o sobě neobsahoval GitHub cleanup funkci, takže HEAD byl při importu nefunkční; WP-09 to opravil a otestoval.
+
+## WP-11A – Deployment/rollback hardening (tento worktree, sandbox-only ověření)
+
+- Worktree: `/home/chlup/jarvis-wp11a`, branch `wp/11a-deployment-recovery` (base `3790514`). Nedotčeno `/home/chlup/jarvis`, žádný SSH/Pi/produkční deploy/rollback/push/merge.
+- Commity v tomto úsilí (relevantní): `61bf2ae fix(deploy): harden deploy/rollback flow with rollback_remote helper` (+ následné dokumentační úpravy v tomto kroku, zatím necommitnuté pokud nebyly přidány – viz git status). Změny: `deploy/deploy.sh`, nový `deploy/rollback_remote.sh`, úpravy deployment/retention testů dle nové logiky (sandbox harness).
+- Ověřeno lokálně v worktree: `bash -n` pro oba skripty OK, Ruff OK na dotčené testy i `ruff check .` (celý repozitář) OK, `git diff --check` OK, deployment + failure + preparation + behavior sady OK, `tests/test_retention_maintenance.py` OK, **plná `pytest -q` = 414 passed, 1 warning** (viz níže po dokončení dokumentace/commitu). **Rollback byl ověřen pouze v izolovaných testovacích sandboxech**, ne na Raspberry Pi.
 - **Zbývá:** aktivace retence na Pi (instalace/`systemctl enable --now jarvis-maintenance.timer` a `JARVIS_RETENTION_ENABLED=true`) vyžaduje samostatné schválení. Doporučení je ponechat timer vypnutý i po prvním rehearsalu.
 
 ## Retenční politika
@@ -88,7 +94,7 @@ Poslední ověření: 2026-12-08.
 | WP-04 Development | hotovo | Změny commitnuty ve WP-09 (`883fa09`, `7f67ea4`, `265a750`) |
 | WP-05 Testing | hotovo | Mezery 2–5 pokryty; baseline 403 passed |
 | WP-06 Security | hotovo | Kontroly a WP-09 validační záznam v docs |
-| WP-07 Deployment | hotovo | Lokální rehearsal 50/50 PASS; reálný Pi nezačat |
+| WP-07 Deployment | hotovo (lokálně + WP-11A sandbox hardening) | Lokální rehearsal 50/50 PASS; WP-11A změny ověřeny v izolovaném sandboxu; reálný Pi rehearsál/deploy nezačat |
 | WP-08 Communication | hotovo | Text a Discord hotové; hlas pouze navržen |
 | WP-09 Operations | hotovo | Runbooky opraveny; chybí reálná Pi zkušenost |
 

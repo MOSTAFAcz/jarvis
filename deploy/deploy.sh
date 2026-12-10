@@ -1,383 +1,325 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-service_unit_backup=""
-discord_unit_backup=""
-BACKUP_DIR=""
-BACKUP_CREATED=0
-NEXT_RELEASE=""
-PREV_RELEASE=""
-DISCORD_START=false
+PI_HOST="${PI_HOST:?set PI_HOST, for example jarvis@jarvis}"
+DEPLOY_BRANCH="feature/m7-incident-analysis"
+SERVICE="jarvis"
+DISCORD_SERVICE=jarvis-discord
+APP_DIR="/opt/jarvis"
+DATA_DIR="/var/lib/jarvis"
+CONFIG_DIR="/etc/jarvis"
+UNIT_DIR="/etc/systemd/system"
+BACKUP_ROOT="/var/backups/jarvis"
+BACKUP_NAME="$(date -u +%Y%m%dT%H%M%SZ)"
+BACKUP_DIR="$BACKUP_ROOT/$BACKUP_NAME"
+NEXT_RELEASE="/opt/jarvis.next-${BACKUP_NAME}"
+PREV_RELEASE="/opt/jarvis.prev-${BACKUP_NAME}"
+UPLOAD_DIR="${NEXT_RELEASE}.upload"
+service_unit_backup="/var/backups/jarvis/systemd-${SERVICE}-${BACKUP_NAME}.service.bak"
+discord_unit_backup="/var/backups/jarvis/systemd-${DISCORD_SERVICE}-${BACKUP_NAME}.service.bak"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROLLBACK_HELPER="$SCRIPT_DIR/rollback_remote.sh"
+
+DISCORD_START="${JARVIS_DISCORD_START:-false}"
+export JARVIS_GITHUB_ENABLED="${JARVIS_GITHUB_ENABLED:-true}"
+export JARVIS_GITHUB_WEBHOOK_ENABLED="${JARVIS_GITHUB_WEBHOOK_ENABLED:-true}"
+export JARVIS_GITHUB_WORKER_ENABLED="${JARVIS_GITHUB_WORKER_ENABLED:-false}"
+export JARVIS_AI_ENABLED="${JARVIS_AI_ENABLED:-false}"
+
+STATE_INITIALIZED=0
 SERVICES_STOPPED=0
-PRE_MAIN_UNIT_EXISTS=no
-PRE_MAIN_ENABLED=unknown
-PRE_MAIN_ACTIVE=inactive
+BACKUP_CREATED=0
+STAGED=0
+MIGRATION_STARTED=0
+MIGRATION_COMPLETED=0
+CODE_SWAP_STARTED=0
+CODE_SWAPPED=0
+UNITS_UPDATED=0
+HEALTH_CHECKED=0
+DISCORD_CONFIGURED=0
+DEPLOYMENT_COMMITTED=0
+DEPLOY_PHASE="init"
+
+PRE_MAIN_UNIT_EXISTS="no"
+PRE_MAIN_ENABLED="unknown"
+PRE_MAIN_ACTIVE="unknown"
 PRE_MAIN_UNIT_SHA=""
-PRE_DISCORD_UNIT_EXISTS=no
-PRE_DISCORD_ENABLED=missing
-PRE_DISCORD_ACTIVE=missing
+PRE_DISCORD_UNIT_EXISTS="no"
+PRE_DISCORD_ENABLED="unknown"
+PRE_DISCORD_ACTIVE="unknown"
 PRE_DISCORD_UNIT_SHA=""
-PRE_DB_VERSION=unknown
-PRE_DB_PHASE=unknown
-PRE_DB_INTEGRITY=unknown
+PRE_DB_VERSION="unknown"
+PRE_DB_PHASE="unknown"
+PRE_DB_INTEGRITY="unknown"
 PRE_MIGRATIONS=""
 
+unit_path() {
+  printf '%s/%s.service' "$UNIT_DIR" "$1"
+}
+
+require_tools() {
+  local tool
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      echo "deploy aborted: required tool not found: $tool" >&2
+      exit 1
+    }
+  done
+}
+
 capture_predeploy_state() {
-  local raw
-  raw="$(ssh "$PI_HOST" bash -s "$SERVICE" "$DISCORD_SERVICE" "$APP_DIR" "$DATA_DIR" <<'REMOTE'
+  local output
+  output="$(
+    ssh "$PI_HOST" bash -s "$SERVICE" "$DISCORD_SERVICE" "$UNIT_DIR" \
+      "$APP_DIR" "$DATA_DIR" <<'REMOTE'
 set -euo pipefail
 main_service="$1"
 discord_service="$2"
-app_dir="$3"
-data_dir="$4"
-unit_path() { printf '/etc/systemd/system/%s.service' "$1"; }
-unit_exists() {
-  if [[ -f "$(unit_path "$1")" ]]; then printf 'yes\n'; else printf 'no\n'; fi
-}
-unit_enabled() {
-  if [[ ! -f "$(unit_path "$1")" ]]; then
-    printf 'missing\n'
-    return
-  fi
-  local value
-  value="$(systemctl is-enabled "$1" 2>/dev/null || true)"
-  if [[ -n "$value" ]]; then printf '%s\n' "$value"; else printf 'disabled\n'; fi
-}
-unit_active() {
-  if [[ ! -f "$(unit_path "$1")" ]]; then
-    printf 'missing\n'
-    return
-  fi
-  if systemctl is-active --quiet "$1" 2>/dev/null; then printf 'active\n'; else printf 'inactive\n'; fi
-}
-unit_sha() {
-  local path
-  path="$(unit_path "$1")"
-  if [[ -f "$path" ]]; then sha256sum "$path" | awk '{print $1}'; else printf '\n'; fi
-}
-printf 'main_unit_exists=%s\n' "$(unit_exists "$main_service")"
-printf 'main_enabled=%s\n' "$(unit_enabled "$main_service")"
-printf 'main_active=%s\n' "$(unit_active "$main_service")"
-printf 'main_unit_sha=%s\n' "$(unit_sha "$main_service")"
-printf 'discord_unit_exists=%s\n' "$(unit_exists "$discord_service")"
-printf 'discord_enabled=%s\n' "$(unit_enabled "$discord_service")"
-printf 'discord_active=%s\n' "$(unit_active "$discord_service")"
-printf 'discord_unit_sha=%s\n' "$(unit_sha "$discord_service")"
-python3 - "$data_dir/jarvis.db" <<'PY'
-import sqlite3
-import sys
-
-try:
-    connection = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-    version = connection.execute("PRAGMA user_version").fetchone()[0]
-    integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
-    row = connection.execute(
-        "SELECT value FROM app_meta WHERE key = 'schema_phase'"
-    ).fetchone()
-    phase = row[0] if row else "unknown"
-    connection.close()
-except Exception:
-    version = "unknown"
-    phase = "unknown"
-    integrity = "unknown"
-print(f"db_version={version}")
-print(f"db_phase={phase}")
-print(f"db_integrity={integrity}")
-PY
-migrations=""
-if [[ -d "$app_dir/src/jarvis/database/migrations" ]]; then
-  migrations="$(for f in "$app_dir"/src/jarvis/database/migrations/*.sql; do
-    [[ -f "$f" ]] && basename "$f"
-  done | sort | paste -sd, -)"
+unit_dir="$3"
+app_dir="$4"
+data_dir="$5"
+main_unit="$unit_dir/$main_service.service"
+discord_unit="$unit_dir/$discord_service.service"
+main_exists="no"
+discord_exists="no"
+main_enabled="missing"
+main_active="missing"
+discord_enabled="missing"
+discord_active="missing"
+main_sha=""
+discord_sha=""
+if [[ -f "$main_unit" ]]; then
+  main_exists="yes"
+  main_enabled="$(systemctl is-enabled "$main_service" 2>/dev/null || true)"
+  main_active="$(systemctl is-active "$main_service" 2>/dev/null || true)"
+  main_sha="$(sha256sum "$main_unit" | awk '{print $1}')"
 fi
-printf 'migrations=%s\n' "$migrations"
-REMOTE
+if [[ -f "$discord_unit" ]]; then
+  discord_exists="yes"
+  discord_enabled="$(systemctl is-enabled "$discord_service" 2>/dev/null || true)"
+  discord_active="$(systemctl is-active "$discord_service" 2>/dev/null || true)"
+  discord_sha="$(sha256sum "$discord_unit" | awk '{print $1}')"
+fi
+db_version="$(python3 - "$data_dir/jarvis.db" <<'PY' 2>/dev/null || echo unknown
+import sqlite3, sys
+connection = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+print(connection.execute("PRAGMA user_version").fetchone()[0])
+PY
 )"
-  local key value
+db_phase="$(python3 - "$data_dir/jarvis.db" <<'PY' 2>/dev/null || echo unknown
+import sqlite3, sys
+connection = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+row = connection.execute("SELECT value FROM app_meta WHERE key = 'schema_phase'").fetchone()
+print(row[0] if row else "unknown")
+PY
+)"
+db_integrity="$(python3 - "$data_dir/jarvis.db" <<'PY' 2>/dev/null || echo unknown
+import sqlite3, sys
+connection = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+print(connection.execute("PRAGMA integrity_check").fetchone()[0])
+PY
+)"
+migration_files="$(find "$app_dir/src/jarvis/database/migrations" -maxdepth 1 -name '*.sql' -printf '%f\n' 2>/dev/null | sort | paste -sd, - || true)"
+printf 'PRE_MAIN_UNIT_EXISTS=%s\n' "$main_exists"
+printf 'PRE_MAIN_ENABLED=%s\n' "$main_enabled"
+printf 'PRE_MAIN_ACTIVE=%s\n' "$main_active"
+printf 'PRE_MAIN_UNIT_SHA=%s\n' "$main_sha"
+printf 'PRE_DISCORD_UNIT_EXISTS=%s\n' "$discord_exists"
+printf 'PRE_DISCORD_ENABLED=%s\n' "$discord_enabled"
+printf 'PRE_DISCORD_ACTIVE=%s\n' "$discord_active"
+printf 'PRE_DISCORD_UNIT_SHA=%s\n' "$discord_sha"
+printf 'PRE_DB_VERSION=%s\n' "$db_version"
+printf 'PRE_DB_PHASE=%s\n' "$db_phase"
+printf 'PRE_DB_INTEGRITY=%s\n' "$db_integrity"
+printf 'PRE_MIGRATIONS=%s\n' "$migration_files"
+REMOTE
+  )"
+
   while IFS='=' read -r key value; do
     case "$key" in
-      main_unit_exists) PRE_MAIN_UNIT_EXISTS="$value" ;;
-      main_enabled) PRE_MAIN_ENABLED="$value" ;;
-      main_active) PRE_MAIN_ACTIVE="$value" ;;
-      main_unit_sha) PRE_MAIN_UNIT_SHA="$value" ;;
-      discord_unit_exists) PRE_DISCORD_UNIT_EXISTS="$value" ;;
-      discord_enabled) PRE_DISCORD_ENABLED="$value" ;;
-      discord_active) PRE_DISCORD_ACTIVE="$value" ;;
-      discord_unit_sha) PRE_DISCORD_UNIT_SHA="$value" ;;
-      db_version) PRE_DB_VERSION="$value" ;;
-      db_phase) PRE_DB_PHASE="$value" ;;
-      db_integrity) PRE_DB_INTEGRITY="$value" ;;
-      migrations) PRE_MIGRATIONS="$value" ;;
+      PRE_MAIN_UNIT_EXISTS) PRE_MAIN_UNIT_EXISTS="$value" ;;
+      PRE_MAIN_ENABLED) PRE_MAIN_ENABLED="$value" ;;
+      PRE_MAIN_ACTIVE) PRE_MAIN_ACTIVE="$value" ;;
+      PRE_MAIN_UNIT_SHA) PRE_MAIN_UNIT_SHA="$value" ;;
+      PRE_DISCORD_UNIT_EXISTS) PRE_DISCORD_UNIT_EXISTS="$value" ;;
+      PRE_DISCORD_ENABLED) PRE_DISCORD_ENABLED="$value" ;;
+      PRE_DISCORD_ACTIVE) PRE_DISCORD_ACTIVE="$value" ;;
+      PRE_DISCORD_UNIT_SHA) PRE_DISCORD_UNIT_SHA="$value" ;;
+      PRE_DB_VERSION) PRE_DB_VERSION="$value" ;;
+      PRE_DB_PHASE) PRE_DB_PHASE="$value" ;;
+      PRE_DB_INTEGRITY) PRE_DB_INTEGRITY="$value" ;;
+      PRE_MIGRATIONS) PRE_MIGRATIONS="$value" ;;
     esac
-  done <<< "$raw"
+  done <<< "$output"
+
+  [[ "$PRE_MAIN_UNIT_EXISTS" == "yes" ]] || {
+    echo "deploy aborted: previous main unit was not found" >&2
+    exit 1
+  }
+  [[ -n "$PRE_MAIN_UNIT_SHA" ]] || {
+    echo "deploy aborted: previous main unit checksum was not captured" >&2
+    exit 1
+  }
+  [[ "$PRE_DB_INTEGRITY" == "ok" ]] || {
+    echo "deploy aborted: pre-deploy DB integrity is not ok: $PRE_DB_INTEGRITY" >&2
+    exit 1
+  }
+  [[ "$PRE_DB_VERSION" =~ ^[0-9]+$ ]] || {
+    echo "deploy aborted: pre-deploy DB version is invalid: $PRE_DB_VERSION" >&2
+    exit 1
+  }
+  [[ "$PRE_DB_PHASE" != "unknown" ]] || {
+    echo "deploy aborted: pre-deploy schema phase is unknown" >&2
+    exit 1
+  }
 }
 
-restore_services_only() {
-  if [[ "$SERVICES_STOPPED" != "1" ]]; then
-    return 0
-  fi
-  ssh -t "$PI_HOST" sudo bash -s "$SERVICE" "$DISCORD_SERVICE" \
-    "$PRE_MAIN_UNIT_EXISTS" "$PRE_MAIN_ENABLED" "$PRE_MAIN_ACTIVE" \
-    "$PRE_DISCORD_UNIT_EXISTS" "$PRE_DISCORD_ENABLED" "$PRE_DISCORD_ACTIVE" <<'REMOTE'
-set -euo pipefail
-main_service="$1"
-discord_service="$2"
-main_exists="$3"
-main_enabled="$4"
-main_active="$5"
-discord_exists="$6"
-discord_enabled="$7"
-discord_active="$8"
-unit_path() { printf '/etc/systemd/system/%s.service' "$1"; }
-apply_state() {
-  local unit="$1" enabled="$2" active="$3" path
-  path="$(unit_path "$unit")"
-  [[ -f "$path" ]] || return 0
-  if [[ "$enabled" == "enabled" ]]; then
-    systemctl enable "$unit" >/dev/null
-  else
-    systemctl disable "$unit" >/dev/null 2>&1 || true
-  fi
-  if [[ "$active" == "active" ]]; then
-    systemctl start "$unit"
+normalize_rollback_state() {
+  if [[ "$STATE_INITIALIZED" != "1" ]]; then
+    PRE_MAIN_UNIT_EXISTS="yes"
+    PRE_MAIN_ENABLED="enabled"
+    PRE_MAIN_ACTIVE="active"
+    PRE_MAIN_UNIT_SHA=""
+    PRE_DISCORD_UNIT_EXISTS="no"
+    PRE_DISCORD_ENABLED="missing"
+    PRE_DISCORD_ACTIVE="missing"
+    PRE_DISCORD_UNIT_SHA=""
+    PRE_DB_VERSION="0"
+    PRE_DB_PHASE="unknown"
+    PRE_DB_INTEGRITY="ok"
+    PRE_MIGRATIONS=""
   fi
 }
-for service in "$main_service" "$discord_service"; do
-  if systemctl cat "$service" >/dev/null 2>&1; then
-    systemctl stop "$service"
-    systemctl reset-failed "$service" >/dev/null 2>&1 || true
-  fi
-done
-if [[ "$main_exists" != "yes" ]]; then
-  echo "service restore failed: main unit was not present before deployment" >&2
-  exit 1
-fi
-apply_state "$main_service" "$main_enabled" "$main_active"
-apply_state "$discord_service" "$discord_enabled" "$discord_active"
-for service in "$main_service" "$discord_service"; do
-  if [[ "$service" == "$main_service" ]]; then
-    expected_exists="$main_exists"
-    expected_enabled="$main_enabled"
-    expected_active="$main_active"
+
+encode_state_arg() {
+  if [[ -z "$1" ]]; then
+    printf '__EMPTY__'
   else
-    expected_exists="$discord_exists"
-    expected_enabled="$discord_enabled"
-    expected_active="$discord_active"
+    printf '%s' "$1"
   fi
-  if [[ "$expected_exists" == "no" ]]; then
-    if [[ -e "$(unit_path "$service")" ]]; then
-      echo "service restore failed: unexpected unit $service" >&2
-      exit 1
-    fi
-    continue
-  fi
-  [[ -f "$(unit_path "$service")" ]] || { echo "service restore failed: $service unit missing" >&2; exit 1; }
-  enabled="$(systemctl is-enabled "$service" 2>/dev/null || true)"
-  [[ "$enabled" == "$expected_enabled" ]] || { echo "service restore failed: $service enabled=$enabled expected=$expected_enabled" >&2; exit 1; }
-  if [[ "$expected_active" == "active" ]]; then
-    systemctl is-active --quiet "$service" || { echo "service restore failed: $service is not active" >&2; exit 1; }
-  else
-    if systemctl is-active --quiet "$service"; then echo "service restore failed: $service is active" >&2; exit 1; fi
-  fi
-done
-echo "service_state_verified main=$main_active discord=$discord_active"
-REMOTE
+}
+
+build_rollback_args() {
+  ROLLBACK_ARGS=(
+    "$(encode_state_arg "$BACKUP_DIR")"
+    "$(encode_state_arg "$BACKUP_NAME")"
+    "$(encode_state_arg "$DEPLOY_PHASE")"
+    "$(encode_state_arg "$SERVICE")"
+    "$(encode_state_arg "$DISCORD_SERVICE")"
+    "$(encode_state_arg "$UNIT_DIR")"
+    "$(encode_state_arg "$service_unit_backup")"
+    "$(encode_state_arg "$discord_unit_backup")"
+    "$(encode_state_arg "$APP_DIR")"
+    "$(encode_state_arg "$DATA_DIR")"
+    "$(encode_state_arg "$CONFIG_DIR")"
+    "$(encode_state_arg "$NEXT_RELEASE")"
+    "$(encode_state_arg "$PREV_RELEASE")"
+    "$(encode_state_arg "$UPLOAD_DIR")"
+    "$(encode_state_arg "$BACKUP_CREATED")"
+    "$(encode_state_arg "$SERVICES_STOPPED")"
+    "$(encode_state_arg "$STAGED")"
+    "$(encode_state_arg "$MIGRATION_STARTED")"
+    "$(encode_state_arg "$MIGRATION_COMPLETED")"
+    "$(encode_state_arg "$CODE_SWAP_STARTED")"
+    "$(encode_state_arg "$CODE_SWAPPED")"
+    "$(encode_state_arg "$UNITS_UPDATED")"
+    "$(encode_state_arg "$HEALTH_CHECKED")"
+    "$(encode_state_arg "$DISCORD_CONFIGURED")"
+    "$(encode_state_arg "$DEPLOYMENT_COMMITTED")"
+    "$(encode_state_arg "$PRE_MAIN_UNIT_EXISTS")"
+    "$(encode_state_arg "$PRE_MAIN_ENABLED")"
+    "$(encode_state_arg "$PRE_MAIN_ACTIVE")"
+    "$(encode_state_arg "$PRE_MAIN_UNIT_SHA")"
+    "$(encode_state_arg "$PRE_DISCORD_UNIT_EXISTS")"
+    "$(encode_state_arg "$PRE_DISCORD_ENABLED")"
+    "$(encode_state_arg "$PRE_DISCORD_ACTIVE")"
+    "$(encode_state_arg "$PRE_DISCORD_UNIT_SHA")"
+    "$(encode_state_arg "$PRE_DB_VERSION")"
+    "$(encode_state_arg "$PRE_DB_PHASE")"
+    "$(encode_state_arg "$PRE_DB_INTEGRITY")"
+    "$(encode_state_arg "$PRE_MIGRATIONS")"
+  )
 }
 
 rollback_and_verify() {
-  if [[ "$BACKUP_CREATED" != "1" || -z "${BACKUP_DIR:-}" ]]; then
-    echo "rollback failed: no verified backup available" >&2
-    return 1
+  build_rollback_args
+  ssh -t "$PI_HOST" sudo bash -s "${ROLLBACK_ARGS[@]}" < "$ROLLBACK_HELPER"
+}
+
+record_phase() {
+  DEPLOY_PHASE="$1"
+  if [[ "$BACKUP_CREATED" != "1" ]]; then
+    return 0
   fi
-  ssh -t "$PI_HOST" sudo bash -s \
-    "$BACKUP_DIR" "$SERVICE" "$DISCORD_SERVICE" \
-    "$service_unit_backup" "$discord_unit_backup" \
-    "$PRE_MAIN_UNIT_EXISTS" "$PRE_MAIN_ENABLED" "$PRE_MAIN_ACTIVE" "$PRE_MAIN_UNIT_SHA" \
-    "$PRE_DISCORD_UNIT_EXISTS" "$PRE_DISCORD_ENABLED" "$PRE_DISCORD_ACTIVE" "$PRE_DISCORD_UNIT_SHA" \
-    "$PRE_DB_VERSION" "$PRE_DB_PHASE" "$PRE_DB_INTEGRITY" "$PRE_MIGRATIONS" \
-    "$APP_DIR" "$DATA_DIR" <<'REMOTE'
+  ssh "$PI_HOST" sudo bash -s "$BACKUP_DIR" "$DEPLOY_PHASE" <<'REMOTE'
 set -euo pipefail
 backup_dir="$1"
-main_service="$2"
-discord_service="$3"
-main_unit_backup="$4"
-discord_unit_backup="$5"
-main_exists="$6"
-main_enabled="$7"
-main_active="$8"
-main_sha="$9"
-discord_exists="${10}"
-discord_enabled="${11}"
-discord_active="${12}"
-discord_sha="${13}"
-expected_version="${14}"
-expected_phase="${15}"
-expected_integrity="${16}"
-expected_migrations="${17}"
-app_dir="${18}"
-data_dir="${19}"
-unit_path() { printf '/etc/systemd/system/%s.service' "$1"; }
-fail() { echo "rollback verification failed: $*" >&2; exit 1; }
-stop_service() {
-  if systemctl cat "$1" >/dev/null 2>&1; then
-    systemctl stop "$1"
-    systemctl reset-failed "$1" >/dev/null 2>&1 || true
-    if systemctl is-active --quiet "$1"; then fail "$1 still active before restore"; fi
-  fi
+phase="$2"
+[[ -d "$backup_dir" ]] || {
+  echo "phase update failed: backup directory missing: $backup_dir" >&2
+  exit 1
 }
-stop_service "$main_service"
-stop_service "$discord_service"
-sha256sum -c "$backup_dir/predeploy.tar.gz.sha256"
-rm -rf "$app_dir"
-tar -C / -xzf "$backup_dir/predeploy.tar.gz"
-if [[ "$main_exists" != "yes" || ! -f "$main_unit_backup" ]]; then
-  fail "main unit backup missing"
-fi
-cp "$main_unit_backup" "$(unit_path "$main_service")"
-chmod 0644 "$(unit_path "$main_service")"
-if [[ -n "$main_sha" ]]; then
-  printf '%s  %s\n' "$main_sha" "$(unit_path "$main_service")" | sha256sum -c -
-fi
-if [[ "$discord_exists" == "yes" ]]; then
-  if [[ ! -f "$discord_unit_backup" ]]; then fail "Discord unit backup missing"; fi
-  cp "$discord_unit_backup" "$(unit_path "$discord_service")"
-  chmod 0644 "$(unit_path "$discord_service")"
-  if [[ -n "$discord_sha" ]]; then
-    printf '%s  %s\n' "$discord_sha" "$(unit_path "$discord_service")" | sha256sum -c -
-  fi
-else
-  if [[ -e "$(unit_path "$discord_service")" ]]; then
-    systemctl disable "$discord_service" >/dev/null 2>&1 || true
-    rm -f "$(unit_path "$discord_service")"
-  fi
-  systemctl reset-failed "$discord_service" >/dev/null 2>&1 || true
-fi
-systemctl daemon-reload
-python3 - "$data_dir/jarvis.db" "$expected_version" "$expected_phase" \
-  "$expected_integrity" "$expected_migrations" "$app_dir" <<'PY'
-import os
-import sqlite3
-import sys
-
-path, version, phase, integrity, migrations, app_dir = sys.argv[1:7]
-connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-actual_version = str(connection.execute("PRAGMA user_version").fetchone()[0])
-actual_integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
-row = connection.execute(
-    "SELECT value FROM app_meta WHERE key = 'schema_phase'"
-).fetchone()
-actual_phase = str(row[0]) if row else "unknown"
-connection.close()
-migration_dir = os.path.join(app_dir, "src", "jarvis", "database", "migrations")
-actual_migrations = sorted(
-    name for name in os.listdir(migration_dir) if name.endswith(".sql")
-)
-expected_migrations = sorted(name for name in migrations.split(",") if name)
-if actual_version != version:
-    raise SystemExit(f"rollback mismatch: db version {actual_version} != {version}")
-if actual_phase != phase:
-    raise SystemExit(f"rollback mismatch: phase {actual_phase} != {phase}")
-if actual_integrity != integrity:
-    raise SystemExit(f"rollback mismatch: integrity {actual_integrity} != {integrity}")
-if actual_migrations != expected_migrations:
-    raise SystemExit(
-        f"rollback mismatch: migrations {actual_migrations} != {expected_migrations}"
-    )
-PY
-apply_state() {
-  local unit="$1" enabled="$2" active="$3" path
-  path="$(unit_path "$unit")"
-  [[ -f "$path" ]] || return 0
-  if [[ "$enabled" == "enabled" ]]; then
-    systemctl enable "$unit" >/dev/null
-  else
-    systemctl disable "$unit" >/dev/null 2>&1 || true
-  fi
-  if [[ "$active" == "active" ]]; then
-    systemctl start "$unit"
-  fi
-}
-apply_state "$main_service" "$main_enabled" "$main_active"
-apply_state "$discord_service" "$discord_enabled" "$discord_active"
-verify_state() {
-  local unit="$1" expected_exists="$2" expected_enabled="$3" expected_active="$4" expected_sha="$5"
-  local path enabled
-  path="$(unit_path "$unit")"
-  if [[ "$expected_exists" != "yes" ]]; then
-    [[ ! -e "$path" ]] || fail "$unit unit still present"
-    if systemctl cat "$unit" >/dev/null 2>&1; then fail "$unit still known to systemd"; fi
-    return
-  fi
-  [[ -f "$path" ]] || fail "$unit unit missing"
-  enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
-  [[ "$enabled" == "$expected_enabled" ]] || fail "$unit enabled=$enabled expected=$expected_enabled"
-  if [[ "$expected_active" == "active" ]]; then
-    systemctl is-active --quiet "$unit" || fail "$unit is not active"
-  else
-    if systemctl is-active --quiet "$unit"; then fail "$unit is active"; fi
-  fi
-  if [[ -n "$expected_sha" ]]; then
-    printf '%s  %s\n' "$expected_sha" "$path" | sha256sum -c -
-  fi
-}
-verify_state "$main_service" "$main_exists" "$main_enabled" "$main_active" "$main_sha"
-verify_state "$discord_service" "$discord_exists" "$discord_enabled" "$discord_active" "$discord_sha"
-if [[ "$main_active" == "active" ]]; then
-  set -a
-  . /etc/jarvis/jarvis.env
-  set +a
-  for _ in {1..30}; do
-    if curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health" >/dev/null && \
-       curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status" >/dev/null; then
-      break
-    fi
-    sleep 1
-  done
-  curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health" >/dev/null
-  curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status" >/dev/null
-fi
-echo "rollback_verified db_version=$expected_version phase=$expected_phase main=$main_active discord=$discord_active"
+printf '%s\n' "$phase" > "$backup_dir/deployment-phase"
+chmod 0600 "$backup_dir/deployment-phase"
 REMOTE
 }
 
-cleanup_on_error() {
-  local line="${1:-unknown}"
-  local cleanup_failed=0
-  trap - ERR
-  echo "deployment failed at line $line; rolling back from $BACKUP_DIR" >&2
-  if [[ "$BACKUP_CREATED" -eq 1 ]]; then
-    rollback_and_verify || { echo "rollback verification failed; services left in a verified stopped or partial state" >&2; cleanup_failed=1; }
+remove_remote_path() {
+  local path="$1" status
+  [[ -n "$path" ]] || return 0
+  if ssh "$PI_HOST" sudo test -e "$path"; then
+    ssh -t "$PI_HOST" sudo rm -rf "$path" || return 1
+    if ssh "$PI_HOST" sudo test -e "$path"; then
+      echo "cleanup failed: $path is still present" >&2
+      return 1
+    fi
+    return 0
   else
-    restore_services_only || { echo "service state restoration failed" >&2; cleanup_failed=1; }
-  fi
-  if [[ -n "${PI_HOST:-}" && -n "${NEXT_RELEASE:-}" ]]; then
-    if ssh -t "$PI_HOST" sudo test -e "$NEXT_RELEASE"; then
-      ssh -t "$PI_HOST" sudo rm -rf "$NEXT_RELEASE" || true
-      if ssh -t "$PI_HOST" sudo test -e "$NEXT_RELEASE"; then
-        echo "cleanup failed: $NEXT_RELEASE still present" >&2
-        cleanup_failed=1
-      fi
+    status=$?
+    if [[ "$status" -ne 1 ]]; then
+      echo "cleanup check failed for $path (status $status)" >&2
+      return 1
     fi
+    return 0
   fi
-  if [[ -n "${UPLOAD_DIR:-}" && -n "${PI_HOST:-}" ]]; then
-    if ssh -t "$PI_HOST" sudo test -e "$UPLOAD_DIR"; then
-      ssh -t "$PI_HOST" sudo rm -rf "$UPLOAD_DIR" || true
-      if ssh -t "$PI_HOST" sudo test -e "$UPLOAD_DIR"; then
-        echo "cleanup failed: $UPLOAD_DIR still present" >&2
-        cleanup_failed=1
-      fi
+}
+
+cleanup_on_error() {
+  local line="${1:-unknown}" rollback_status=0 cleanup_failed=0 path
+  trap - ERR
+  echo "deployment failed at line $line (phase=$DEPLOY_PHASE)" >&2
+  normalize_rollback_state
+
+  if [[ "$SERVICES_STOPPED" == "1" || "$BACKUP_CREATED" == "1" ]]; then
+    if rollback_and_verify; then
+      echo "rollback completed and verified (phase=$DEPLOY_PHASE)" >&2
+    else
+      rollback_status=1
+      cleanup_failed=1
+      echo "rollback failed (phase=$DEPLOY_PHASE); recovery artifacts preserved" >&2
+      echo "backup: $BACKUP_DIR" >&2
+      echo "previous release: $PREV_RELEASE" >&2
+      echo "staged release: $NEXT_RELEASE" >&2
+      echo "upload directory: $UPLOAD_DIR" >&2
+      echo "do not delete these artifacts before manual recovery" >&2
     fi
+  else
+    echo "no service or backup mutation occurred; no rollback needed" >&2
   fi
-  if [[ "$BACKUP_CREATED" -eq 1 && -n "${PREV_RELEASE:-}" && -n "${PI_HOST:-}" ]]; then
-    if ssh -t "$PI_HOST" sudo test -e "$PREV_RELEASE"; then
-      ssh -t "$PI_HOST" sudo rm -rf "$PREV_RELEASE" || true
-      if ssh -t "$PI_HOST" sudo test -e "$PREV_RELEASE"; then
-        echo "cleanup failed: $PREV_RELEASE still present" >&2
-        cleanup_failed=1
-      fi
-    fi
+
+  if [[ "$rollback_status" -ne 0 ]]; then
+    return 1
   fi
+
+  for path in "$NEXT_RELEASE" "$UPLOAD_DIR"; do
+    remove_remote_path "$path" || cleanup_failed=1
+  done
+  if [[ "$BACKUP_CREATED" == "1" ]]; then
+    remove_remote_path "$PREV_RELEASE" || cleanup_failed=1
+  fi
+
   if [[ "$cleanup_failed" -ne 0 ]]; then
+    echo "cleanup failed: recovery artifacts were preserved" >&2
     return 1
   fi
 }
@@ -420,185 +362,261 @@ echo "Sudo authenticated."
 APP_DIR=/opt/jarvis
 DATA_DIR=/var/lib/jarvis
 CONFIG_DIR=/etc/jarvis
+UNIT_DIR=/etc/systemd/system
 BACKUP_ROOT=/var/backups/jarvis
-SERVICE=jarvis
-DISCORD_SERVICE=jarvis-discord
 BACKUP_NAME="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_DIR="$BACKUP_ROOT/$BACKUP_NAME"
+NEXT_RELEASE="/opt/jarvis.next-${BACKUP_NAME}"
+PREV_RELEASE="/opt/jarvis.prev-${BACKUP_NAME}"
+UPLOAD_DIR="${NEXT_RELEASE}.upload"
 service_unit_backup="/var/backups/jarvis/systemd-${SERVICE}-${BACKUP_NAME}.service.bak"
 discord_unit_backup="/var/backups/jarvis/systemd-${DISCORD_SERVICE}-${BACKUP_NAME}.service.bak"
-NEXT_RELEASE="${APP_DIR}.next-${BACKUP_NAME}"
-PREV_RELEASE="${APP_DIR}.prev-${BACKUP_NAME}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROLLBACK_HELPER="$SCRIPT_DIR/rollback_remote.sh"
 
-capture_predeploy_state
-
-ssh "$PI_HOST" bash -s <<'REMOTE'
-set -euo pipefail
-. /etc/os-release
-[[ "$VERSION_ID" == "13" ]]
-arch="$(uname -m)"
-[[ "$arch" == "aarch64" || "$arch" == "arm64" ]]
-python3 -c 'import sys; assert sys.version_info[:2] == (3, 13)'
-python3 -c 'import ensurepip'
-id jarvis >/dev/null
-for tool in rsync tar curl; do
-  command -v "$tool" >/dev/null
-done
-REMOTE
-
-ssh -t "$PI_HOST" sudo install -d -o jarvis -g jarvis -m 0750 "$APP_DIR" "$DATA_DIR"
-ssh -t "$PI_HOST" sudo install -d -o root -g jarvis -m 0750 "$CONFIG_DIR"
-ssh -t "$PI_HOST" sudo install -d -o root -g root -m 0700 "$BACKUP_ROOT"
-ssh -t "$PI_HOST" sudo install -d -o root -g root -m 0700 "$BACKUP_DIR"
-ssh "$PI_HOST" sudo -u jarvis test -r "$CONFIG_DIR/jarvis.env"
-ssh "$PI_HOST" sudo -u jarvis test -r "$CONFIG_DIR/config.toml"
-
-ssh "$PI_HOST" bash -s "$APP_DIR" "$DATA_DIR" <<'REMOTE'
+ssh "$PI_HOST" bash -s "$APP_DIR" "$DATA_DIR" "$CONFIG_DIR" "$UNIT_DIR" "$SERVICE" "$DISCORD_SERVICE" <<'REMOTE'
 set -euo pipefail
 app_dir="$1"
 data_dir="$2"
-if [[ -e "$app_dir" ]]; then
-  owner="$(stat -c '%U:%G' "$app_dir")"
-  mode="$(stat -c '%a' "$app_dir")"
-  if [[ "$owner" != "jarvis:jarvis" ]]; then
-    echo "expected $app_dir owned by jarvis:jarvis, found $owner" >&2
-    exit 1
-  fi
-  if [[ "$mode" != "750" && "$mode" != "755" ]]; then
-    echo "expected $app_dir mode 750 or 755, found $mode" >&2
-    exit 1
-  fi
-fi
-owner="$(stat -c '%U:%G' "$data_dir")"
-mode="$(stat -c '%a' "$data_dir")"
-if [[ "$owner" != "jarvis:jarvis" ]]; then
-  echo "expected $data_dir owned by jarvis:jarvis, found $owner" >&2
+config_dir="$3"
+unit_dir="$4"
+main_service="$5"
+discord_service="$6"
+fail() {
+  echo "deploy preflight failed: $*" >&2
   exit 1
+}
+[[ "$(id -un)" == "jarvis" ]] || fail "remote user must be jarvis"
+[[ -r /etc/os-release ]] || fail "missing /etc/os-release"
+. /etc/os-release
+[[ "${ID:-}" == "debian" ]] || fail "expected Debian, found ${ID:-unknown}"
+[[ "$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64" ]] || fail "expected aarch64"
+[[ "${VERSION_ID:-}" == "13" ]] || fail "expected Debian version 13"
+[[ "$(python3 --version | awk '{print $2}')" == "3.13.5" ]] || fail "expected Python 3.13.5"
+for tool in git rsync curl tar sha256sum python3 systemctl journalctl fuser; do
+  command -v "$tool" >/dev/null 2>&1 || fail "missing required tool: $tool"
+done
+id -u jarvis >/dev/null 2>&1 || fail "user jarvis does not exist"
+[[ -d "$app_dir" ]] || fail "app directory missing: $app_dir"
+[[ -d "$data_dir" ]] || fail "data directory missing: $data_dir"
+[[ -d "$config_dir" ]] || fail "config directory missing: $config_dir"
+[[ -r "$config_dir/jarvis.env" ]] || fail "missing $config_dir/jarvis.env"
+[[ "$(stat -c '%U:%G' "$app_dir")" == "jarvis:jarvis" ]] || fail "app directory owner is not jarvis:jarvis"
+[[ "$(stat -c '%a' "$data_dir")" == "750" ]] || fail "data directory mode is not 750"
+[[ "$(stat -c '%U:%G' "$config_dir")" == "root:jarvis" ]] || fail "config directory owner is not root:jarvis"
+if systemctl is-active --quiet jarvis-maintenance.timer 2>/dev/null; then
+  fail "jarvis-maintenance.timer is active"
 fi
-if [[ "$mode" != "750" && "$mode" != "755" ]]; then
-  echo "expected $data_dir mode 750 or 755, found $mode" >&2
-  exit 1
+if systemctl is-enabled jarvis-maintenance.timer >/dev/null 2>&1; then
+  fail "jarvis-maintenance.timer is enabled"
 fi
+for unit in "$main_service" "$discord_service"; do
+  enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+  active="$(systemctl is-active "$unit" 2>/dev/null || true)"
+  printf '%s enabled=%s active=%s\n' "$unit" "${enabled:-unknown}" "${active:-unknown}"
+done
 REMOTE
 
-ssh -t "$PI_HOST" "sudo systemctl stop '$SERVICE' >/dev/null 2>&1 || true; sudo systemctl stop '$DISCORD_SERVICE' >/dev/null 2>&1 || true"
+for path in "$NEXT_RELEASE" "$PREV_RELEASE" "$UPLOAD_DIR"; do
+  if ssh "$PI_HOST" test -e "$path"; then
+    echo "deploy aborted: staging path already exists: $path" >&2
+    exit 1
+  fi
+done
+
+capture_predeploy_state
+STATE_INITIALIZED=1
+echo "Pre-deploy DB: version=$PRE_DB_VERSION phase=$PRE_DB_PHASE integrity=$PRE_DB_INTEGRITY"
+echo "Pre-deploy main service: $PRE_MAIN_ENABLED/$PRE_MAIN_ACTIVE"
+echo "Pre-deploy Discord service: $PRE_DISCORD_ENABLED/$PRE_DISCORD_ACTIVE"
+
+ssh -t "$PI_HOST" sudo bash -s "$BACKUP_ROOT" "$BACKUP_DIR" <<'REMOTE'
+set -euo pipefail
+backup_root="$1"
+backup_dir="$2"
+install -d -o root -g root -m 0700 "$backup_root"
+[[ ! -e "$backup_dir" ]] || {
+  echo "deploy aborted: backup directory already exists: $backup_dir" >&2
+  exit 1
+}
+REMOTE
+
 SERVICES_STOPPED=1
-ssh "$PI_HOST" bash -s "$SERVICE" "$DISCORD_SERVICE" "$DATA_DIR" <<'REMOTE'
+DEPLOY_PHASE="services_stopped"
+
+ssh -t "$PI_HOST" sudo bash -s "$SERVICE" "$DISCORD_SERVICE" "$DATA_DIR" <<'REMOTE'
 set -euo pipefail
 main_service="$1"
 discord_service="$2"
 data_dir="$3"
-if ! systemctl cat "$main_service" >/dev/null 2>&1; then
-  echo "deploy aborted: main service unit '$main_service' is missing" >&2
+fail() {
+  echo "deploy stop failed: $*" >&2
   exit 1
+}
+systemctl cat "$main_service" >/dev/null 2>&1 || fail "$main_service unit was not found"
+systemctl stop "$main_service"
+if systemctl cat "$discord_service" >/dev/null 2>&1; then
+  systemctl stop "$discord_service"
 fi
 for service in "$main_service" "$discord_service"; do
-  if ! systemctl cat "$service" >/dev/null 2>&1; then
-    continue
-  fi
-  if systemctl is-active --quiet "$service" 2>/dev/null; then
-    echo "deploy aborted: service '$service' is still active after stop request" >&2
-    exit 1
-  fi
-  if systemctl is-failed --quiet "$service" 2>/dev/null; then
-    echo "deploy aborted: service '$service' is in failed state; inspect logs before retrying" >&2
-    exit 1
-  fi
-done
-for f in "$data_dir/jarvis.db" "$data_dir/jarvis.db-wal" "$data_dir/jarvis.db-shm"; do
-  if [[ -e "$f" ]]; then
-    if command -v fuser >/dev/null 2>&1; then
-      if fuser "$f" >/dev/null 2>&1; then
-        echo "deploy aborted: process still has open handle on $f" >&2
-        fuser -v "$f" >&2 || true
-        exit 1
-      fi
+  if systemctl cat "$service" >/dev/null 2>&1; then
+    if systemctl is-active --quiet "$service" 2>/dev/null; then
+      echo "deploy aborted: service '$service' is still active after stop request" >&2
+      exit 1
+    fi
+    if systemctl is-failed --quiet "$service" 2>/dev/null; then
+      echo "deploy aborted: service '$service' is in failed state after stop request" >&2
+      exit 1
     fi
   fi
 done
+if fuser "$data_dir/jarvis.db" >/dev/null 2>&1; then
+  echo "process still has open handle" >&2
+  fail "jarvis.db is still held open"
+fi
+echo "services stopped and verified"
 REMOTE
 
-# Create backup of current state (includes opt/jarvis tree including .venv for consistent rollback)
-ssh -t "$PI_HOST" sudo bash -s "$BACKUP_DIR" "$SERVICE" "$DISCORD_SERVICE" "$service_unit_backup" "$discord_unit_backup" "$APP_DIR" <<'REMOTE'
+ssh -t "$PI_HOST" sudo bash -s "$APP_DIR" "$DATA_DIR" "$CONFIG_DIR" "$UNIT_DIR" \
+  "$SERVICE" "$DISCORD_SERVICE" "$BACKUP_DIR" "$BACKUP_NAME" <<'REMOTE'
 set -euo pipefail
-backup_dir="$1"
-main_service="$2"
-discord_service="$3"
-main_unit_backup="$4"
-discord_unit_backup="$5"
-app_dir="$6"
-paths=()
-if [[ -e "$app_dir" ]]; then
-  paths+=("${app_dir#/}")
-fi
-for path in etc/jarvis var/lib/jarvis etc/systemd/system/"$main_service".service etc/systemd/system/"$discord_service".service; do
-  if [[ -e "/$path" ]]; then
-    paths+=("$path")
-  fi
-done
-if (( ${#paths[@]} == 0 )); then
-  echo "nothing to back up" >&2
+app_dir="$1"
+data_dir="$2"
+config_dir="$3"
+unit_dir="$4"
+main_service="$5"
+discord_service="$6"
+backup_dir="$7"
+backup_name="$8"
+fail() {
+  echo "deploy backup failed: $*" >&2
   exit 1
+}
+mkdir -m 0700 "$backup_dir"
+archive="$backup_dir/predeploy.tar.gz"
+tar_paths=(opt/jarvis etc/jarvis var/lib/jarvis)
+[[ -f "$unit_dir/$main_service.service" ]] && tar_paths+=("${unit_dir#/}/$main_service.service")
+[[ -f "$unit_dir/$discord_service.service" ]] && tar_paths+=("${unit_dir#/}/$discord_service.service")
+tar -C / -czf "$archive" "${tar_paths[@]}" || fail "archive creation failed"
+chmod 0600 "$archive"
+(
+  cd "$backup_dir"
+  sha256sum predeploy.tar.gz > predeploy.tar.gz.sha256
+  chmod 0600 predeploy.tar.gz.sha256
+  sha256sum -c predeploy.tar.gz.sha256
+) || fail "backup checksum failed"
+if [[ -f "$unit_dir/$main_service.service" ]]; then
+  service_unit_backup="/var/backups/jarvis/systemd-${main_service}-${backup_name}.service.bak"
+  cp "$unit_dir/$main_service.service" "$service_unit_backup"
+  chmod 0600 "$service_unit_backup"
+else
+  fail "main unit file is missing"
 fi
-tar -C / -czf "$backup_dir/predeploy.tar.gz" "${paths[@]}"
-chmod 0600 "$backup_dir/predeploy.tar.gz"
-sha256sum "$backup_dir/predeploy.tar.gz" > "$backup_dir/predeploy.tar.gz.sha256"
-chmod 0600 "$backup_dir/predeploy.tar.gz.sha256"
-sha256sum -c "$backup_dir/predeploy.tar.gz.sha256"
-if [[ -f "/etc/systemd/system/$main_service.service" ]]; then
-  cp "/etc/systemd/system/$main_service.service" "$main_unit_backup"
-  chmod 0600 "$main_unit_backup"
-fi
-if [[ -f "/etc/systemd/system/$discord_service.service" ]]; then
-  cp "/etc/systemd/system/$discord_service.service" "$discord_unit_backup"
+if [[ -f "$unit_dir/$discord_service.service" ]]; then
+  discord_unit_backup="/var/backups/jarvis/systemd-${discord_service}-${backup_name}.service.bak"
+  cp "$unit_dir/$discord_service.service" "$discord_unit_backup"
   chmod 0600 "$discord_unit_backup"
 fi
+printf '%s\n' "$backup_name" > "$backup_dir/backup-name"
+chmod 0600 "$backup_dir/backup-name"
+echo "backup created at $backup_dir"
 REMOTE
 BACKUP_CREATED=1
 
-# Stage new release (upload unprivileged to temp, then promote with sudo)
-UPLOAD_DIR="${NEXT_RELEASE}.upload"
-ssh -t "$PI_HOST" "sudo rm -rf '$NEXT_RELEASE' '$UPLOAD_DIR'; sudo mkdir -p '$UPLOAD_DIR'; sudo chown jarvis:jarvis '$UPLOAD_DIR'"
-
-rsync -av --checksum \
-  --exclude '.git' \
-  --exclude '.venv' \
-  --exclude '.venv*' \
-  --exclude '__pycache__' \
-  --exclude '*.pyc' \
-  --exclude '.pytest_cache' \
-  --exclude '.ruff_cache' \
-  --exclude 'data' \
-  --exclude '*.db' \
-  --exclude '*.db-wal' \
-  --exclude '*.db-shm' \
-  --exclude '.env' \
-  --exclude 'config/config.toml' \
-  --exclude '*.pem' \
-  --exclude '*.key' \
-  ./ "${PI_HOST}:${UPLOAD_DIR}/"
-
-ssh -t "$PI_HOST" "sudo install -d -o jarvis -g jarvis -m 0750 '$NEXT_RELEASE'; sudo rsync -a '$UPLOAD_DIR/' '$NEXT_RELEASE/'; sudo rm -rf '$UPLOAD_DIR'; sudo chown -R jarvis:jarvis '$NEXT_RELEASE'"
-
-ssh "$PI_HOST" sudo -u jarvis bash -s "$NEXT_RELEASE" <<'REMOTE'
+ssh -t "$PI_HOST" sudo bash -s "$BACKUP_DIR" "$BACKUP_NAME" "$SERVICE" "$DISCORD_SERVICE" \
+  "$APP_DIR" "$DATA_DIR" "$CONFIG_DIR" "$PRE_MAIN_ENABLED" "$PRE_MAIN_ACTIVE" \
+  "$PRE_DISCORD_UNIT_EXISTS" "$PRE_DISCORD_ENABLED" "$PRE_DISCORD_ACTIVE" \
+  "$PRE_DB_VERSION" "$PRE_DB_PHASE" "$PRE_DB_INTEGRITY" <<'REMOTE'
 set -euo pipefail
-app_dir="$1"
-cd "$app_dir"
-python3 -m venv .venv
-.venv/bin/pip install --no-cache-dir --prefer-binary -r requirements.lock.txt
-.venv/bin/pip install --no-deps .
-.venv/bin/python -c 'import jarvis.main'
+backup_dir="$1"
+backup_name="$2"
+main_service="$3"
+discord_service="$4"
+app_dir="$5"
+data_dir="$6"
+config_dir="$7"
+pre_main_enabled="$8"
+pre_main_active="$9"
+pre_discord_exists="${10}"
+pre_discord_enabled="${11}"
+pre_discord_active="${12}"
+pre_db_version="${13}"
+pre_db_phase="${14}"
+pre_db_integrity="${15}"
+state_file="$backup_dir/deployment-state.env"
+{
+  printf 'BACKUP_NAME=%s\n' "$backup_name"
+  printf 'MAIN_SERVICE=%s\n' "$main_service"
+  printf 'DISCORD_SERVICE=%s\n' "$discord_service"
+  printf 'APP_DIR=%s\n' "$app_dir"
+  printf 'DATA_DIR=%s\n' "$data_dir"
+  printf 'CONFIG_DIR=%s\n' "$config_dir"
+  printf 'PRE_MAIN_ENABLED=%s\n' "$pre_main_enabled"
+  printf 'PRE_MAIN_ACTIVE=%s\n' "$pre_main_active"
+  printf 'PRE_DISCORD_UNIT_EXISTS=%s\n' "$pre_discord_exists"
+  printf 'PRE_DISCORD_ENABLED=%s\n' "$pre_discord_enabled"
+  printf 'PRE_DISCORD_ACTIVE=%s\n' "$pre_discord_active"
+  printf 'PRE_DB_VERSION=%s\n' "$pre_db_version"
+  printf 'PRE_DB_PHASE=%s\n' "$pre_db_phase"
+  printf 'PRE_DB_INTEGRITY=%s\n' "$pre_db_integrity"
+} > "$state_file"
+chmod 0600 "$state_file"
+printf 'backup_created\n' > "$backup_dir/deployment-phase"
+chmod 0600 "$backup_dir/deployment-phase"
+REMOTE
+record_phase "backup_created"
+
+echo "Uploading release candidate"
+ssh -t "$PI_HOST" sudo bash -s "$UPLOAD_DIR" <<'REMOTE'
+set -euo pipefail
+upload_dir="$1"
+[[ ! -e "$upload_dir" ]] || {
+  echo "deploy aborted: upload directory already exists: $upload_dir" >&2
+  exit 1
+}
+install -d -o jarvis -g jarvis -m 0750 "$upload_dir"
+REMOTE
+rsync -a --exclude .git --exclude '.venv*' --exclude config/config.toml --exclude '*.pem' --exclude '*.key' ./ "$PI_HOST:$UPLOAD_DIR/"
+
+ssh -t "$PI_HOST" sudo bash -s "$UPLOAD_DIR" "$NEXT_RELEASE" <<'REMOTE'
+set -euo pipefail
+upload_dir="$1"
+next_release="$2"
+[[ ! -e "$next_release" ]] || {
+  echo "deploy aborted: next release path already exists: $next_release" >&2
+  exit 1
+}
+install -d -o jarvis -g jarvis -m 0750 "$next_release"
+rsync -a "$upload_dir/" "$next_release/"
+rm -rf "$upload_dir"
+chown -R jarvis:jarvis "$next_release"
+echo "staged release at $next_release"
 REMOTE
 
-# Migrate DB using new release code/venv (DB may be migrated here)
-ssh "$PI_HOST" sudo -u jarvis bash -s "$NEXT_RELEASE" "$CONFIG_DIR" <<'REMOTE'
+echo "Installing Python dependencies"
+ssh -t "$PI_HOST" sudo -u jarvis bash -s "$NEXT_RELEASE" <<'REMOTE'
 set -euo pipefail
-app_dir="$1"
+next_release="$1"
+cd "$next_release"
+python3 -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install --no-cache-dir --prefer-binary .
+REMOTE
+STAGED=1
+record_phase "staged"
+
+MIGRATION_STARTED=1
+record_phase "migration_started"
+echo "Running database migrations"
+schema_info="$(
+  ssh "$PI_HOST" sudo -u jarvis bash -s "$NEXT_RELEASE" "$CONFIG_DIR" <<'REMOTE'
+set -euo pipefail
+next_release="$1"
 config_dir="$2"
 set -a
 . "$config_dir/jarvis.env"
 set +a
-cd "$app_dir"
+cd "$next_release"
 .venv/bin/python - <<'PY'
 from jarvis.core.config import get_settings
 from jarvis.database.database import MIGRATIONS_DIR, Database
@@ -634,96 +652,169 @@ print(f"schema_version={version} integrity={integrity} schema_phase={phase}")
 connection.close()
 PY
 REMOTE
-
-# Atomically swap: move current aside, move next into place
-ssh -t "$PI_HOST" sudo bash -s "$APP_DIR" "$PREV_RELEASE" "$NEXT_RELEASE" <<'REMOTE'
-set -euo pipefail
-app_dir="$1"
-prev="$2"
-next="$3"
-if [[ -e "$app_dir" ]]; then
-  if [[ -e "$prev" ]]; then
-    rm -rf "$prev"
-  fi
-  mv "$app_dir" "$prev"
-fi
-mv "$next" "$app_dir"
-chown -R jarvis:jarvis "$app_dir"
-REMOTE
-
-ssh -t "$PI_HOST" sudo bash -s "$APP_DIR" "$SERVICE" "$DISCORD_SERVICE" <<'REMOTE'
-set -euo pipefail
-app_dir="$1"
-main_service="$2"
-discord_service="$3"
-install -m 0644 "$app_dir/deploy/jarvis.service" "/etc/systemd/system/${main_service}.service"
-if [[ ! -f "$app_dir/deploy/jarvis-discord.service" ]]; then
-  echo "deploy aborted: Discord unit template is missing from the release" >&2
+)"
+[[ "$schema_info" == *"schema_version=7 integrity=ok schema_phase=7"* ]] || {
+  echo "deploy aborted: unexpected post-migration schema: $schema_info" >&2
   exit 1
-fi
-install -m 0644 "$app_dir/deploy/jarvis-discord.service" "/etc/systemd/system/${discord_service}.service"
+}
+echo "$schema_info"
+MIGRATION_COMPLETED=1
+record_phase "migration_completed"
+
+CODE_SWAP_STARTED=1
+record_phase "code_swap_started"
+echo "Swapping application release"
+ssh -t "$PI_HOST" sudo bash -s "$APP_DIR" "$NEXT_RELEASE" "$PREV_RELEASE" <<'REMOTE'
+set -euo pipefail
+app_dir="$1"
+next_release="$2"
+prev_release="$3"
+[[ -e "$app_dir" ]] || {
+  echo "deploy aborted: app directory missing: $app_dir" >&2
+  exit 1
+}
+[[ -e "$next_release" ]] || {
+  echo "deploy aborted: staged release missing: $next_release" >&2
+  exit 1
+}
+[[ ! -e "$prev_release" ]] || {
+  echo "deploy aborted: previous release path already exists: $prev_release" >&2
+  exit 1
+}
+mv "$app_dir" "$prev_release"
+mv "$next_release" "$app_dir"
+chown -R jarvis:jarvis "$app_dir"
+echo "release swapped; previous kept at $prev_release"
+REMOTE
+CODE_SWAPPED=1
+record_phase "code_swapped"
+
+echo "Updating systemd units"
+ssh -t "$PI_HOST" sudo bash -s "$APP_DIR" "$UNIT_DIR" "$SERVICE" "$DISCORD_SERVICE" \
+  "$JARVIS_GITHUB_ENABLED" "$JARVIS_GITHUB_WEBHOOK_ENABLED" \
+  "$JARVIS_GITHUB_WORKER_ENABLED" "$JARVIS_AI_ENABLED" <<'REMOTE'
+set -euo pipefail
+app_dir="$1"
+unit_dir="$2"
+main_service="$3"
+discord_service="$4"
+github_enabled="$5"
+github_webhook_enabled="$6"
+github_worker_enabled="$7"
+ai_enabled="$8"
+main_unit="$app_dir/deploy/$main_service.service"
+discord_unit="$app_dir/deploy/$discord_service.service"
+[[ -f "$main_unit" ]] || {
+  echo "deploy aborted: missing staged main unit" >&2
+  exit 1
+}
+[[ -f "$discord_unit" ]] || {
+  echo "deploy aborted: missing staged Discord unit" >&2
+  exit 1
+}
+install -m 0644 -o root -g root "$main_unit" "$unit_dir/$main_service.service"
+install -m 0644 -o root -g root "$discord_unit" "$unit_dir/$discord_service.service"
 systemctl daemon-reload
 systemctl enable --now "$main_service"
+systemctl is-enabled "$main_service" >/dev/null
+systemctl is-active "$main_service"
+if [[ "$github_worker_enabled" == "true" ]]; then
+  [[ "$github_enabled" == "true" && "$github_webhook_enabled" == "true" ]] || {
+    echo "deploy aborted: GitHub worker requires GitHub and webhook enabled" >&2
+    exit 1
+  }
+fi
+if [[ "$ai_enabled" == "true" ]]; then
+  echo "warning: AI is enabled by explicit environment override" >&2
+fi
 REMOTE
+UNITS_UPDATED=1
+record_phase "units_updated"
 
-ssh "$PI_HOST" sudo -u jarvis bash -s "$CONFIG_DIR" "$SERVICE" "$DISCORD_SERVICE" "$DISCORD_START" <<'REMOTE'
+echo "Checking main service health as jarvis"
+ssh "$PI_HOST" sudo -u jarvis bash -s "$CONFIG_DIR" "$SERVICE" <<'REMOTE'
 set -euo pipefail
 config_dir="$1"
 main_service="$2"
-discord_service="$3"
-discord_start="$4"
-for _ in {1..30}; do
-  if systemctl is-active --quiet "$main_service"; then
-    break
-  fi
-  sleep 1
-done
-systemctl is-active "$main_service"
-if ! systemctl cat "$discord_service" >/dev/null 2>&1; then
-  echo "deploy aborted: Discord unit is not installed" >&2
-  exit 1
-fi
 set -a
 . "$config_dir/jarvis.env"
 set +a
+healthy=0
 for _ in {1..30}; do
-  if curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health" >/dev/null && curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status" >/dev/null; then
-    curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health"
-    curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status"
-    break
+  if systemctl is-active --quiet "$main_service"; then
+    if curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health" >/dev/null; then
+      healthy=1
+      break
+    fi
   fi
   sleep 1
 done
-if ! curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health" >/dev/null || \
-   ! curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status" >/dev/null; then
-  echo "health/status checks failed after retries on http://127.0.0.1:${JARVIS_PORT:-8000}" >&2
+[[ "$healthy" == "1" ]] || {
+  echo "health/status checks failed after retries" >&2
   exit 1
-fi
+}
+systemctl is-active "$main_service" >/dev/null
+curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health" >/dev/null
+curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status" >/dev/null
+journalctl -u "$main_service" -n 20 --no-pager >/dev/null
+echo "health/status ok"
+REMOTE
+HEALTH_CHECKED=1
+record_phase "health_checked"
+
+echo "Applying Discord and retention policy as root"
+ssh -t "$PI_HOST" sudo bash -s "$DISCORD_SERVICE" "$DISCORD_START" "$SERVICE" <<'REMOTE'
+set -euo pipefail
+discord_service="$1"
+discord_start="$2"
+main_service="$3"
+fail() {
+  echo "deploy post-check failed: $*" >&2
+  exit 1
+}
 if [[ "$discord_start" == "true" ]]; then
-  systemctl enable "$discord_service"
-  systemctl is-enabled "$discord_service" >/dev/null
-  systemctl start "$discord_service"
-  for _ in {1..30}; do
-    if systemctl is-active --quiet "$discord_service"; then
-      break
-    fi
-    sleep 1
-  done
-  systemctl is-active "$discord_service"
+  systemctl enable "$discord_service" || fail "could not enable $discord_service"
+  systemctl start "$discord_service" || fail "could not start $discord_service"
+  systemctl is-enabled "$discord_service" >/dev/null || fail "$discord_service is not enabled"
+  systemctl is-active --quiet "$discord_service" || fail "$discord_service is not active"
 else
-  systemctl disable "$discord_service" >/dev/null 2>&1
+  systemctl disable "$discord_service" || fail "could not disable $discord_service"
+  systemctl stop "$discord_service" || fail "could not stop $discord_service"
   if systemctl is-enabled "$discord_service" >/dev/null 2>&1; then
-    echo "deploy aborted: Discord service is enabled while JARVIS_DISCORD_START=false" >&2
-    exit 1
+    fail "$discord_service is enabled while JARVIS_DISCORD_START=false"
   fi
   if systemctl is-active --quiet "$discord_service"; then
-    echo "deploy aborted: Discord service is running while JARVIS_DISCORD_START=false" >&2
-    exit 1
+    fail "$discord_service is running while JARVIS_DISCORD_START=false"
   fi
-  echo "discord_start=false: unit installed, disabled and not started"
 fi
+systemctl is-enabled "$main_service" >/dev/null || fail "$main_service is not enabled"
+systemctl is-active --quiet "$main_service" || fail "$main_service is not active"
+if systemctl is-active --quiet jarvis-maintenance.timer 2>/dev/null; then
+  fail "jarvis-maintenance.timer is active"
+fi
+if systemctl is-enabled jarvis-maintenance.timer >/dev/null 2>&1; then
+  fail "jarvis-maintenance.timer is enabled"
+fi
+echo "service state verified"
+REMOTE
+DISCORD_CONFIGURED=1
+if [[ "$DISCORD_START" == "false" ]]; then
+  echo "discord_start=false: unit installed, disabled and not started"
+else
+  echo "discord_start=true: unit installed, enabled and started"
+fi
+record_phase "discord_configured"
+
+ssh -t "$PI_HOST" sudo -u jarvis bash -s "$SERVICE" <<'REMOTE'
+set -euo pipefail
+main_service="$1"
+curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/health" >/dev/null
+curl -fsS "http://127.0.0.1:${JARVIS_PORT:-8000}/status" >/dev/null
+systemctl is-active --quiet "$main_service"
 REMOTE
 
-echo "deployment complete; backup: $BACKUP_DIR"
-echo "service unit backup (if any existed): $service_unit_backup"
-echo "previous release dir on Pi: $PREV_RELEASE (for rollback reference)"
+DEPLOYMENT_COMMITTED=1
+record_phase "deployment_committed"
+echo "deployment complete: $(git rev-parse --short HEAD)"
+echo "Previous release kept at $PREV_RELEASE"
+echo "Deployment backup kept at $BACKUP_DIR"

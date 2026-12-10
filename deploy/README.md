@@ -33,36 +33,24 @@ This directory contains deployment templates only. Local M7–M8.2.5 preparation
 
 Compatibility has been verified from package metadata and offline wheel resolution only. It has not yet been verified on the actual Raspberry Pi.
 
-## Deployment script audit
+## Deployment script audit (current hardened flow)
 
-Findings from the previous `deploy/deploy.sh`:
+Key safety properties of `deploy/deploy.sh` and `deploy/rollback_remote.sh` (implemented and covered by isolated fake-Pi/sandbox tests; **not** verified on a real Raspberry Pi):
 
-- Critical: `rsync --delete` could remove local-only files under `/opt/jarvis`.
-- High: deployment proceeded without a backup or migration verification.
-- High: service restart happened before schema validation.
-- Medium: no confirmation guard, so an accidental invocation could target production.
-- Medium: no branch or working-tree checks.
-- Medium: no target OS, architecture, Python or service-account validation.
-- Medium: dependencies were installed into the live virtual environment, leaving no safe rollback venv.
-- Medium: source builds were allowed if a wheel was unavailable.
-- Low: `/etc/jarvis` was referenced by the service but not prepared consistently.
-- Low: no explicit exclusion of `config.toml`, PEM files or key files from rsync.
+- No `rsync --delete`; staging uses `rsync` into a unique upload dir then moves into place. Excludes `.git`, `.venv*`, `config/config.toml`, `*.pem`, `*.key`.
+- `JARVIS_DEPLOY_CONFIRM=DEPLOY` required; refuses `master`/`main` and dirty trees.
+- Remote commands use `ssh`/`sudo bash -s` with stdin helpers/heredocs to preserve quoting and `set -euo pipefail`; rollback arguments are passed positionally as 37 encoded values (empty string encoded as `__EMPTY__`) to `rollback_remote.sh` (no shell interpolation of arbitrary values into remote command strings beyond the controlled argument list).
+- Preflight checks (remote): Debian 13, `aarch64`, Python `3.13.5`, required tools (`git rsync curl tar sha256sum python3 systemctl journalctl fuser`), user `jarvis`, paths/ownership modes as enforced by the script, maintenance timer not active/enabled, predeploy DB integrity/version/phase sanity.
+- Interactive sudo flow: script runs `ssh -t ... sudo -v` before mutating steps; the operator enters the Pi sudo password in the terminal when prompted. Passwords must never be stored in files/logs/env.
+- Unique paths per run: `UPLOAD_DIR`, `NEXT_RELEASE=/opt/jarvis.next-<timestamp>`, `PREV_RELEASE=/opt/jarvis.prev-<timestamp>`, backup dir `BACKUP_DIR=/var/backups/jarvis/<timestamp>` (mode `0700`), files `0600`. Backup archives include app, config, data, and unit backups under `systemd-*.bak` naming in the backup dir.
+- Phase/state tracking is written to backup metadata (`deployment-phase`, state env) to guide rollback decisions (e.g. whether services stopped, backup created, staged, migration started/completed, code swap started/swapped, units/health/discord configured).
+- Migration runs in the staged release venv against the live DB after backup/staging; on failure the error trap triggers `rollback_and_verify()` (see below) before any final “committed” state.
+- Rollback is performed by `deploy/rollback_remote.sh` (invoked via `ssh -t ... sudo bash -s <37 args> < helper`), not inline shell fragments assembled in deploy. The helper validates paths/names/flags, checks archive members and checksums/hashes of unit files, restores into a staged temp area, and then applies restore only when deployment progressed into mutating phases (otherwise it may verify-only / restore services context per helper rules). It emits verification output such as `service_state_verified` / `rollback_verified` (behavior depends on the path taken).
+- On deploy error: if mutations occurred, rollback+verify is attempted; on rollback success the script removes transient paths (`NEXT_RELEASE`, `UPLOAD_DIR`) and may remove `PREV_RELEASE` only in the defined cleanup path after successful rollback/verification in that flow. If rollback fails, artifacts are preserved and the operator must recover manually (see `07_DEPLOYMENT_AND_ROLLBACK.md`).
+- Discord: `JARVIS_DISCORD_START` must be `true` or `false` (default `false`). When `false`, Discord unit is installed/left disabled and not started. When `true`, started only after main health checks pass; post-checks verify expected state.
+- Maintenance timer: deploy preflight fails if `jarvis-maintenance.timer` is active or enabled. Auto-enabling retention maintenance is out of scope for deploy.
 
-Changes made (M6.1.9 hardening):
-
-- Removed `rsync --delete`.
-- Added `JARVIS_DEPLOY_CONFIRM=DEPLOY` guard.
-- Rejects `master`, `main` and dirty working trees.
-- Uses `bash -s` heredocs for remote compound commands so `set -euo pipefail` and quoting are preserved.
-- Verifies Debian 13, aarch64, Python 3.13, `ensurepip`, the `jarvis` user and required remote tools.
-- Requires a working sudo path for the deploy operator on the Pi (see Sudo strategy below). This script uses **interactive** `sudo` over SSH (no `sudo -n`); the operator runs it from a terminal and enters the Pi sudo password when prompted. **Never** put passwords in env vars, files, scripts, or logs.
-- Verifies readability of `/etc/jarvis/jarvis.env` and `/etc/jarvis/config.toml` by `jarvis`.
-- Accepts `/opt/jarvis` and `/var/lib/jarvis` ownership `jarvis:jarvis` with mode `750` **or** `755` (matches observed Pi baseline in M6.1.6) but documents preferred target state separately.
-- Stops the service, then **verifies** it is inactive (and in not-failed state). If still active or failed, deployment **aborts** before backup/migration. Best-effort check: warns/errors if DB files under `/var/lib/jarvis` appear held by other processes when `fuser` is available.
-- Creates a timestamped backup (dir `0700`, files `0600`) including the full `/opt/jarvis` tree (including `.venv`) plus `/etc/jarvis`, `/var/lib/jarvis`, and the systemd unit when present; writes/verifies `predeploy.tar.gz.sha256` (fails if mismatch). Backup may contain secrets in `etc/jarvis` (e.g. `jarvis.env`, configs); store/copy off-Pi securely.
-- Stages a new release in `/opt/jarvis.next-<timestamp>`, installs deps with `--prefer-binary` (wheel-compatibility evidence was collected separately with `--only-binary=:all:`; the current script intentionally permits a source fallback), verifies import, runs migration/validation against the live DB using that staged environment (**DB may be migrated at this point**), then swaps `/opt/jarvis` with a preserved `/opt/jarvis.prev-<timestamp>` (non-atomic across power loss).
-- Installs the unit from the promoted release, enables/starts the service, verifies `systemctl is-active`, `/health`, `/status`.
-- On failure, attempts best-effort unit restore (if a unit backup existed) and removes staging dir when possible; leaves service stopped with guidance to follow rollback.
+**Sandbox note:** Rollback and failure paths were exercised in isolated test harnesses (fake `ssh`/systemd/filesystem), not on production hardware. Do not claim production rollback was performed.
 
 ## Raspberry Pi host compatibility (from M6.1.6 read-only inspection; not re-validated here)
 

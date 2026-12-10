@@ -78,12 +78,18 @@ Přípustné `github_jobs.status`: `queued`, `running`, `done`, `failed`, `dead`
 ## Incident response
 
 1. Zastav jakoukoli probíhající mutaci; asistent nesmí „opravit“ produkci sám.
-2. Zaznamenej čas, příznaky, endpointy, log výňatky a poslední backup timestamp.
+2. Zaznamenej čas, příznaky, endpointy, log výňatky, poslední backup timestamp a fázi z `/var/backups/jarvis/<timestamp>/deployment-phase` (pokud existuje).
 3. Urči vrstvu: API, DB, GitHub worker, AI, notification outbox, Discord, deploy/service.
 4. Použij read-only kontroly výše.
 5. Navrhni minimální opravu a požádej o schválení.
-6. Po schválení proveď operaci operátorem; po každém kroku ověř health a audit.
+6. Po schválení proveď operaci operátorem; po každém kroku ověř health a audit. Pokud selhal deploy, preferuj použití zachovaných artefaktů z backupu a dodrž postup v `07_DEPLOYMENT_AND_ROLLBACK.md` (automatický rollback helper byl navržen pro sandbox; na Pi jej používej jen s pochopením rizik a po schválení).
 7. Zapiš výsledek do `PROJECT_STATUS.md` a případně do `03_ROADMAP.md`.
+
+## Deploy / rollback recovery artefakty (WP-11A)
+
+- `deploy/rollback_remote.sh` je helper volaný z `deploy/deploy.sh` při chybě po mutacích (37 zakódovaných argumentů). Neuváděj, že byl ověřen na produkčním Pi.
+- Typické zachované artefakty po selhání: `BACKUP_DIR`, `PREV_RELEASE`, `NEXT_RELEASE`, `UPLOAD_DIR` (podle toho, jak daleko deploy postoupil). Před mazáním ověř obsah a zálohu off-Pi.
+- Při `rollback` selhání následuj whitelist v logu skriptu (cesty k artefaktům) a proveď ruční obnovu podle `07_DEPLOYMENT_AND_ROLLBACK.md`.
 
 ## Údržba
 

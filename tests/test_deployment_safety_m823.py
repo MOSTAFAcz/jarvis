@@ -306,6 +306,12 @@ def _run_cleanup(
     env = os.environ.copy()
     env["FAKE_ROOT"] = str(root)
     env["PATH"] = f"{fakebin}{os.pathsep}{env['PATH']}"
+    env["PI_HOST"] = "fake"
+    shutil.copy2(
+        Path(__file__).resolve().parents[1] / "deploy" / "rollback_remote.sh",
+        tmp_path / "rollback_remote.sh",
+    )
+    assignments += f"ROLLBACK_HELPER={shlex.quote(str(tmp_path / 'rollback_remote.sh'))}\n"
     return subprocess.run(
         ["bash", str(runner)], env=env, capture_output=True, text=True, timeout=60
     )
@@ -352,6 +358,17 @@ def _cleanup_variables(
         "PRE_DB_PHASE": "4",
         "PRE_DB_INTEGRITY": "ok",
         "PRE_MIGRATIONS": migrations,
+        "STATE_INITIALIZED": 1,
+        "STAGED": 0,
+        "MIGRATION_STARTED": 1,
+        "MIGRATION_COMPLETED": 1,
+        "CODE_SWAP_STARTED": 1,
+        "CODE_SWAPPED": 1,
+        "UNITS_UPDATED": 1,
+        "HEALTH_CHECKED": 1,
+        "DISCORD_CONFIGURED": 0,
+        "DEPLOYMENT_COMMITTED": 0,
+        "DEPLOY_PHASE": "migration_started",
         "DISCORD_START": "false",
     }
 
@@ -393,9 +410,13 @@ def test_deploy_script_requires_explicit_safe_discord_start() -> None:
     assert main_start < main_health < health_ok < discord_disable
     assert "JARVIS_DISCORD_START=false" in script
     assert "discord_start=false: unit installed, disabled and not started" in script
-    assert 'rm -rf "$app_dir"' in script
-    assert "rollback verification failed" in script
-    assert "service_state_verified" in script
+    assert 'mv "$app_dir" "$prev_release"' in script
+    assert "rollback verification failed" in (
+        ROOT / "deploy" / "rollback_remote.sh"
+    ).read_text(encoding="utf-8")
+    assert "service_state_verified" in (
+        script + (ROOT / "deploy" / "rollback_remote.sh").read_text(encoding="utf-8")
+    )
 
 
 def test_deploy_script_rejects_invalid_discord_start(tmp_path: Path) -> None:

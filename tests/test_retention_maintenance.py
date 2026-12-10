@@ -357,8 +357,12 @@ def test_default_deployment_does_not_activate_scheduler_or_timer() -> None:
     env_example = (REPO_ROOT / "deploy/jarvis.env.example").read_text(encoding="utf-8")
     timer_unit = (REPO_ROOT / "deploy/jarvis-maintenance.timer").read_text(encoding="utf-8")
 
-    assert "jarvis-maintenance" not in deploy_script
-    assert "timers.target" not in deploy_script
+    assert 'systemctl enable --now jarvis-maintenance' not in deploy_script
+    assert 'systemctl enable jarvis-maintenance' not in deploy_script
+    assert 'systemctl start jarvis-maintenance' not in deploy_script
+    assert 'systemctl enable --now jarvis-maintenance.timer' not in deploy_script
+    assert 'systemctl enable jarvis-maintenance.timer' not in deploy_script
+    assert 'systemctl start jarvis-maintenance.timer' not in deploy_script
     assert "JARVIS_RETENTION_ENABLED=false" in env_example
     assert retention_enabled_from_env({}) is False
     assert "WantedBy=timers.target" in timer_unit

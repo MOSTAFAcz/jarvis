@@ -24,11 +24,10 @@ def test_deploy_script_requires_confirmation_and_checks_target() -> None:
     assert "sudo -n true" not in script
     assert "VERSION_ID" in script
     assert 'arch="$(uname -m)"' in script or "uname -m" in script
-    assert "sys.version_info[:2] == (3, 13)" in script
-    assert "import ensurepip" in script
-    assert "id jarvis" in script
-    assert "expected $app_dir owned by jarvis:jarvis" in script
-    assert "expected $data_dir owned by jarvis:jarvis" in script
+    assert "3.13.5" in script
+    assert "id -u jarvis" in script
+    assert "app directory owner is not jarvis:jarvis" in script
+    assert "data directory mode is not 750" in script
 
 
 def test_deploy_script_protects_backup_migration_and_rollback() -> None:
@@ -38,20 +37,21 @@ def test_deploy_script_protects_backup_migration_and_rollback() -> None:
     assert 'systemd-${SERVICE}-${BACKUP_NAME}.service.bak' in script
     assert "is-active" in script and "still active after stop request" in script
     assert "DISCORD_SERVICE=jarvis-discord" in script
-    assert "sudo systemctl stop '$DISCORD_SERVICE'" in script
-    assert "jarvis-discord.service" in script
+    assert "systemctl stop \"$main_service\"" in script
     assert "systemctl daemon-reload" in script
     assert "systemctl enable \"$discord_service\"" in script
     assert "systemctl disable \"$discord_service\"" in script
     assert "systemctl enable --now \"$discord_service\"" not in script
     assert "JARVIS_DISCORD_START" in script
     assert "discord_start=false: unit installed, disabled and not started" in script
-    assert "rollback verification failed" in script
+    assert "rollback verification failed" in (
+        script + (ROOT / "deploy" / "rollback_remote.sh").read_text(encoding="utf-8")
+    )
     assert "BACKUP_CREATED" in script
-    assert "tar -C / -xzf" in script
+    assert "tar -C / -czf \"$archive\"" in script
     assert "sha256sum -c" in script
-    assert script.index("sudo systemctl stop '$SERVICE'") < script.index(
-        'tar -C / -czf "$backup_dir/predeploy.tar.gz"'
+    assert script.index('systemctl stop "$main_service"') < script.index(
+        'tar -C / -czf "$archive"'
     )
     assert ".venv" in script
     assert "--exclude '.venv*'" in script or "--exclude='.venv*'" in script
