@@ -23,6 +23,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title=settings.app_name,
         version=__version__,
         lifespan=partial(lifespan, settings=settings),
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
     app.include_router(api_router)
     return app

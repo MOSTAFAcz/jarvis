@@ -19,7 +19,7 @@ def test_preflight_rejects_dirty_tree(tmp_path: Path) -> None:
     (repo / "deploy").mkdir()
     import shutil
 
-    real = Path("/home/chlup/jarvis/deploy/deploy.sh")
+    real = Path(__file__).resolve().parents[1] / "deploy" / "deploy.sh"
     shutil.copy2(real, repo / "deploy" / "deploy.sh")
     subprocess.check_call(["git", "init", "-q", "-b", "phase2/m4-m5-development"], cwd=repo)
     subprocess.check_call(["git", "config", "user.email", "t@t"], cwd=repo)
@@ -49,7 +49,8 @@ def test_preflight_rejects_master_branch(tmp_path: Path) -> None:
     import shutil
 
     (repo / "deploy").mkdir()
-    shutil.copy2(Path("/home/chlup/jarvis/deploy/deploy.sh"), repo / "deploy" / "deploy.sh")
+    deploy_script = Path(__file__).resolve().parents[1] / "deploy" / "deploy.sh"
+    shutil.copy2(deploy_script, repo / "deploy" / "deploy.sh")
     subprocess.check_call(["git", "init", "-q", "-b", "master"], cwd=repo)
     subprocess.check_call(["git", "config", "user.email", "t@t"], cwd=repo)
     subprocess.check_call(["git", "config", "user.name", "t"], cwd=repo)
@@ -77,7 +78,8 @@ def test_preflight_requires_confirm(tmp_path: Path) -> None:
     import shutil
 
     (repo / "deploy").mkdir()
-    shutil.copy2(Path("/home/chlup/jarvis/deploy/deploy.sh"), repo / "deploy" / "deploy.sh")
+    deploy_script = Path(__file__).resolve().parents[1] / "deploy" / "deploy.sh"
+    shutil.copy2(deploy_script, repo / "deploy" / "deploy.sh")
     subprocess.check_call(["git", "init", "-q", "-b", "phase2/m4-m5-development"], cwd=repo)
     subprocess.check_call(["git", "config", "user.email", "t@t"], cwd=repo)
     subprocess.check_call(["git", "config", "user.name", "t"], cwd=repo)

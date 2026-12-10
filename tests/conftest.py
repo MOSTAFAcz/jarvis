@@ -48,10 +48,14 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 
 @pytest.fixture
-def github_settings(settings: Settings) -> Settings:
+def github_settings(settings: Settings, generated_rsa_key) -> Settings:
+    _, key_path = generated_rsa_key
     return replace(
         settings,
         github_enabled=True,
+        github_app_id="12345",
+        github_installation_id=67890,
+        github_private_key_path=key_path,
         github_webhook_secret="test-webhook-secret",
         github_webhook_max_bytes=1024,
     )
@@ -79,6 +83,15 @@ def worker_settings(settings: Settings, generated_rsa_key) -> Settings:
         github_retry_base_seconds=0.01,
         github_retry_max_seconds=0.05,
         github_max_attempts=3,
+    )
+
+
+@pytest.fixture
+def analysis_settings(worker_settings: Settings) -> Settings:
+    return replace(
+        worker_settings,
+        ai_analysis_enabled=True,
+        github_job_lease_seconds=240,
     )
 
 

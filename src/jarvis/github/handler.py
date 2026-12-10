@@ -3,15 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 from dataclasses import dataclass
 from typing import Any
 
+from jarvis.analysis.service import IncidentAnalyzer
 from jarvis.core.logging import get_logger
 from jarvis.database.database import Database
+from jarvis.notifications.models import Priority
+from jarvis.notifications.service import NotificationEngine
 
-from .api import GitHubAPIClient
+from .api import GitHubAPIClient, GitHubAPIError
+from .notifications import (
+    api_failure_dedupe_key,
+    api_failure_notification_text,
+    dedupe_key,
+    fallback_priority,
+    incident_priority,
+    is_higher,
+    notification_text,
+)
 from .queue import ClaimedJob
 from .repository import DeliveryRecord, load_delivery, utc_now
 
@@ -106,10 +119,20 @@ def _select(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
 
 
 class GitHubJobHandler:
-    def __init__(self, database: Database, installation_id: int, api: GitHubAPIClient) -> None:
+    def __init__(
+        self,
+        database: Database,
+        installation_id: int,
+        api: GitHubAPIClient,
+        analyzer: IncidentAnalyzer | None = None,
+        *,
+        notifier: NotificationEngine | None = None,
+    ) -> None:
         self.database = database
         self.installation_id = installation_id
         self.api = api
+        self.analyzer = analyzer
+        self.notifier = notifier
         self.last_context: EventContext | None = None
 
     async def __call__(self, job: ClaimedJob) -> None:
@@ -133,7 +156,13 @@ class GitHubJobHandler:
         self._validate_installation(payload, record.installation_id)
         repository = _repository_name(record, payload)
         owner, name = repository.split("/", 1)
-        context = await self._dispatch(record.event, owner, name, payload)
+        try:
+            context = await self._dispatch(record.event, owner, name, payload)
+        except GitHubAPIError:
+            self._audit(record, "context_api_failed", "error=github_api")
+            with contextlib.suppress(Exception):
+                await self._enqueue_api_failure_notification(record, repository)
+            raise
         self.last_context = EventContext(
             delivery_id=record.delivery_id,
             event=record.event,
@@ -147,6 +176,88 @@ class GitHubJobHandler:
             _safe_audit_value(record.delivery_id),
             _safe_audit_value(record.event),
             _safe_audit_value(repository),
+        )
+        analysis: object | None = None
+        baseline = fallback_priority(
+            event=record.event, action=record.action, context=context
+        )
+        await self._enqueue_notification(record, repository, baseline, None)
+        if self.analyzer is not None:
+            try:
+                analysis = await asyncio.to_thread(
+                    self.analyzer.analyze,
+                    delivery_id=record.delivery_id,
+                    event=record.event,
+                    action=record.action,
+                    repository=repository,
+                    context=context,
+                    payload=payload,
+                )
+            except Exception:
+                with contextlib.suppress(Exception):
+                    self._audit(record, "analysis_failed", "error=incident_analysis")
+                raise
+        if analysis is not None and self.notifier is not None:
+            final = incident_priority(
+                event=record.event,
+                action=record.action,
+                context=context,
+                analysis=analysis,
+            )
+            key = dedupe_key(record.delivery_id)
+            current = await asyncio.to_thread(
+                self.notifier.current_priority, source_key=key
+            )
+            if is_higher(final, current):
+                await self._enqueue_notification(record, repository, final, analysis)
+
+    async def _enqueue_notification(
+        self,
+        record: DeliveryRecord,
+        repository: str,
+        priority: Priority,
+        analysis: object | None,
+    ) -> None:
+        if self.notifier is None:
+            return
+        title, message = notification_text(
+            delivery_id=record.delivery_id,
+            event=record.event,
+            action=record.action,
+            repository=repository,
+            analysis=analysis,
+        )
+        await asyncio.to_thread(
+            self.notifier.notify,
+            source="github",
+            priority=priority,
+            title=title,
+            message=message,
+            dedupe_key=dedupe_key(record.delivery_id),
+            adapters=["discord"],
+        )
+
+    async def _enqueue_api_failure_notification(
+        self, record: DeliveryRecord, repository: str
+    ) -> None:
+        if self.notifier is None:
+            return
+        title, message = api_failure_notification_text(
+            delivery_id=record.delivery_id,
+            event=record.event,
+            action=record.action,
+            repository=repository,
+        )
+        await asyncio.to_thread(
+            self.notifier.notify,
+            source="github-system",
+            priority=Priority.P2,
+            title=title,
+            message=message,
+            dedupe_key=api_failure_dedupe_key(
+                event=record.event, repository=repository
+            ),
+            adapters=["discord"],
         )
 
     def _validate_installation(self, payload: dict[str, Any], recorded: str | None) -> None:

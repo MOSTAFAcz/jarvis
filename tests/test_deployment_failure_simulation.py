@@ -183,7 +183,7 @@ def test_rollback_restores_unit_file_from_backup_copy(tmp_path: Path) -> None:
     assert unit.read_text() == "OLD\n"
 
 
-def test_backup_tar_excludes_venv_dirs(tmp_path: Path) -> None:
+def test_backup_tar_includes_venv_for_consistent_rollback(tmp_path: Path) -> None:
     root = tmp_path / "root"
     (root / "opt" / "jarvis" / ".venv").mkdir(parents=True)
     (root / "opt" / "jarvis" / ".venv" / "x").write_text("x")
@@ -192,23 +192,20 @@ def test_backup_tar_excludes_venv_dirs(tmp_path: Path) -> None:
     (root / "var" / "lib" / "jarvis" / "jarvis.db").write_text("db")
 
     backup_tar = tmp_path / "predeploy.tar.gz"
-    # emulate: tar -C root --exclude='opt/jarvis/.venv*' ...
-
     subprocess.check_call(
         [
             "tar",
             "-C",
             str(root),
-            "--exclude=opt/jarvis/.venv*",
             "-czf",
             str(backup_tar),
-            "opt/jarvis/app.py",
-            "var/lib/jarvis/jarvis.db",
+            "opt/jarvis",
+            "var/lib/jarvis",
         ]
     )
     with tarfile.open(backup_tar, "r:gz") as tf:
         names = tf.getnames()
     assert "opt/jarvis/app.py" in names
+    assert "opt/jarvis/.venv/x" in names
     assert "var/lib/jarvis/jarvis.db" in names
-    assert not any(".venv" in n for n in names)
 

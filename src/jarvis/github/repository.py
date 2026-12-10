@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from jarvis.core.redaction import redact_text
@@ -282,6 +282,66 @@ def github_metrics(database: Database) -> dict[str, Any]:
         "oldest_queued_seconds": _age_seconds(oldest_queued, now),
         "oldest_running_seconds": _age_seconds(oldest_running, now),
     }
+
+
+def retention_cleanup_github_events(
+    database: Database,
+    *,
+    older_than_days: int,
+    now: str | None = None,
+) -> int:
+    """Delete old, fully finished GitHub events older than N days.
+
+    Events that still have a job in a pending state (``queued`` or ``running``)
+    are preserved, per the retention policy. The decision and the corresponding
+    deletes run inside a single ``BEGIN IMMEDIATE`` transaction so a concurrent
+    claim cannot move a job into an active state between the check and the
+    removal. ``github_audit`` rows are never touched.
+    """
+    if older_than_days < 1:
+        raise ValueError("older_than_days must be at least 1")
+    now_str = utc_now() if now is None else now
+    now_dt = datetime.fromisoformat(now_str)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=UTC)
+    cutoff = (now_dt.astimezone(UTC) - timedelta(days=older_than_days)).isoformat(
+        timespec="milliseconds"
+    )
+    deleted = 0
+    with database.connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            rows = connection.execute(
+                "SELECT e.delivery_id FROM github_events AS e WHERE e.received_at < ?",
+                (cutoff,),
+            ).fetchall()
+            for row in rows:
+                delivery_id = str(row["delivery_id"])
+                in_progress = connection.execute(
+                    "SELECT 1 FROM github_jobs WHERE delivery_id = ? "
+                    "AND status IN ('queued', 'running') LIMIT 1",
+                    (delivery_id,),
+                ).fetchone()
+                if in_progress is not None:
+                    continue
+                connection.execute(
+                    "DELETE FROM github_incident_analyses WHERE delivery_id = ?",
+                    (delivery_id,),
+                )
+                connection.execute(
+                    "DELETE FROM github_jobs WHERE delivery_id = ?",
+                    (delivery_id,),
+                )
+                connection.execute(
+                    "DELETE FROM github_events WHERE delivery_id = ?",
+                    (delivery_id,),
+                )
+                deleted += 1
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+    return deleted
 
 
 def record_delivery(

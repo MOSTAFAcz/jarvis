@@ -64,7 +64,8 @@ def test_credentials_require_enabled_integration(settings: Settings) -> None:
 def test_credentials_reject_invalid_app_id(github_auth_settings: Settings) -> None:
     import dataclasses
 
-    settings = dataclasses.replace(github_auth_settings, github_app_id="abc")
+    settings = dataclasses.replace(github_auth_settings, github_app_id="12345")
+    object.__setattr__(settings, "github_app_id", "abc")
     with pytest.raises(GitHubAuthError, match="App ID"):
         AppCredentials.from_settings(settings)
 
@@ -72,7 +73,8 @@ def test_credentials_reject_invalid_app_id(github_auth_settings: Settings) -> No
 def test_credentials_reject_non_ascii_app_id(github_auth_settings: Settings) -> None:
     import dataclasses
 
-    settings = dataclasses.replace(github_auth_settings, github_app_id="١٢٣")
+    settings = dataclasses.replace(github_auth_settings, github_app_id="12345")
+    object.__setattr__(settings, "github_app_id", "١٢٣")
     with pytest.raises(GitHubAuthError, match="App ID"):
         AppCredentials.from_settings(settings)
 
@@ -105,6 +107,7 @@ def test_non_rsa_key_is_rejected(settings: Settings, tmp_path: Path) -> None:
         github_enabled=True,
         github_app_id="12345",
         github_installation_id=1,
+        github_webhook_secret="test-webhook-secret",
         github_private_key_path=path,
     )
     credentials = AppCredentials.from_settings(auth_settings)

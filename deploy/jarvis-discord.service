@@ -1,0 +1,24 @@
+[Unit]
+Description=JARVIS Discord Text Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jarvis
+Group=jarvis
+WorkingDirectory=/opt/jarvis
+EnvironmentFile=/etc/jarvis/discord.env
+ExecStart=/opt/jarvis/.venv/bin/python -m jarvis.communication.discord.runner
+Restart=always
+RestartSec=5
+MemoryMax=512M
+CPUQuota=50%
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/jarvis
+
+[Install]
+WantedBy=multi-user.target

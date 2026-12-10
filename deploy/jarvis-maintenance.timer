@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily JARVIS retention maintenance
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min
+Unit=jarvis-maintenance.service
+
+[Install]
+WantedBy=timers.target

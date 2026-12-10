@@ -1,6 +1,6 @@
-# M6.1.11 — Raspberry Pi deployment rehearsal checklist (operator-run)
+# Raspberry Pi deployment rehearsal checklist (operator-run; historical M6.1.11 template)
 
-Purpose: first **controlled, supervised** rehearsal on a real Pi. **This repo is prepared locally only.** Do **not** run any Pi SSH/deploy commands from this assistant session; the operator runs them on an approved machine with network access to the Pi.
+Purpose: first **controlled, supervised** rehearsal on a real Pi. **This repo is prepared locally only.** Do **not** run any Pi SSH/deploy commands from this assistant session; the operator runs them on an approved machine with network access to the Pi. Branch and script details below are updated for M7–M8.2.5; the filename keeps the historical M6.1.11 identifier.
 
 ## Safety (non-negotiable)
 - No production deploy without approved maintenance window + off-Pi backup copy verified.
@@ -10,9 +10,9 @@ Purpose: first **controlled, supervised** rehearsal on a real Pi. **This repo is
 - Do **not** modify sudoers or user permissions. Do **not** enable passwordless/broad sudo.
 
 ## 0) Pre-rehearsal checklist (must be true)
-**Repository (local, this machine):** on branch `phase2/m4-m5-development`, `git status --porcelain` clean for intended deploy commit (note commit SHA). `deploy/deploy.sh`, `deploy/README.md`, `deploy/jarvis.service` reviewed. Tests/lint/syntax previously green on this tree (record results you ran). No master/main changes.
+**Repository (local, this machine):** on branch `feature/m7-incident-analysis` or another explicitly approved deploy branch, tracked tree clean for the intended deploy commit (note commit SHA). `deploy/deploy.sh`, `deploy/README.md`, `deploy/jarvis.service` reviewed. Tests/lint/syntax previously green on this tree (record results you ran). No master/main changes.
 
-**Operator environment:** `ssh` to `PI_HOST` works interactively if sudo prompts are needed (script uses `sudo -n true` early; if it fails, **deployment will abort** unless you resolve sudo interactively in a way the script cannot—preferred: run in a session where you can satisfy sudo prompts only if you also adjust workflow; see Sudo). Have off-Pi storage ready.
+**Operator environment:** `ssh` to `PI_HOST` works interactively with a TTY so sudo prompts can be answered. The script uses interactive `sudo` over SSH (`ssh -t`) and does **not** use `sudo -n`; if a prompt cannot be answered, deployment fails closed. Have off-Pi storage ready.
 
 **Pi (observed context):** Debian 13/Trixie aarch64, Python 3.13, `jarvis` user present. Backup dir `/var/backups/jarvis` root-owned `0700` (script creates). Service name `jarvis`.
 
@@ -50,9 +50,9 @@ Expected: `/opt/jarvis`, `/var/lib/jarvis` often `jarvis:jarvis 755` (script acc
 ## 5) Deployment (explicit approval) — **[MUTATES PI]**
 From repo root (clean, correct SHA):
 ```bash
-PI_HOST=<pi-host> JARVIS_DEPLOY_CONFIRM=DEPLOY ./deploy/deploy.sh
+PI_HOST=<pi-host> JARVIS_DEPLOY_CONFIRM=DEPLOY JARVIS_DISCORD_START=false ./deploy/deploy.sh
 ```
-Script behavior (current): stops service, **verifies inactive and not failed**; best-effort `fuser` on `jarvis.db*` if present (aborts if held). Backs up to `/var/backups/jarvis/<UTC timestamp>/` with `predeploy.tar.gz` (0600), `predeploy.tar.gz.sha256` (0600), optional unit backup `systemd-jarvis-<ts>.service.bak` (0600). Stages to `/opt/jarvis.next-<ts>`, installs deps (`--only-binary=:all:`), runs migration/validation against live DB via staged venv (**DB may be migrated to v4 during this step**), swaps to `/opt/jarvis` (prev at `/opt/jarvis.prev-<ts>`), installs unit, enables/starts, checks `systemctl is-active`, `http://127.0.0.1:<port>/health`, `/status`.
+Script behavior (current): stops `jarvis.service` and any installed `jarvis-discord.service`, **verifies inactive and not failed**; best-effort `fuser` on `jarvis.db*` if present (aborts if held). Backs up to `/var/backups/jarvis/<UTC timestamp>/` with `predeploy.tar.gz` (0600), `predeploy.tar.gz.sha256` (0600), optional unit backups for both services (0600). Stages to `/opt/jarvis.next-<ts>`, installs deps with `--prefer-binary` (wheel evidence was collected separately with `--only-binary=:all:`), runs migration/validation against live DB via staged venv (**DB may be migrated to v7 during this step**), swaps to `/opt/jarvis` (prev at `/opt/jarvis.prev-<ts>`), installs both units, enables/starts `jarvis.service`, and checks `systemctl is-active`, `http://127.0.0.1:<port>/health`, `/status`. Only after main health passes does it apply the Discord policy: `JARVIS_DISCORD_START=false` (default) disables `jarvis-discord.service` and verifies `disabled`/`inactive`; `true` enables and starts it and verifies `enabled`/`active`.
 
 If it aborts: stop, preserve logs/output, follow Section 7 using the backup dir printed by the script.
 
@@ -61,8 +61,10 @@ If it aborts: stop, preserve logs/output, follow Section 7 using the backup dir 
 systemctl status jarvis --no-pager | sed -n '1,80p'
 curl -fsS http://127.0.0.1:8000/health
 curl -fsS http://127.0.0.1:8000/status
+systemctl is-enabled jarvis-discord.service || true
+systemctl is-active jarvis-discord.service || true
 ```
-Optional (operator, read-only): check DB integrity/version consistent with README expectations (do not expose secrets).
+For the default `JARVIS_DISCORD_START=false` rehearsal, the last two commands must report `disabled` and `inactive`; for explicit opt-in with `true`, they must report `enabled` and `active`. Optional (operator, read-only): check DB integrity/version consistent with README expectations (do not expose secrets).
 
 ## 7) Rollback / recovery — **[MUTATES PI]** (approval required)
 Use backup from the same rehearsal timestamp (authoritative). On Pi:

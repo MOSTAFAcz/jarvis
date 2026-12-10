@@ -115,14 +115,16 @@ def test_transport_sends_auth_only_to_trusted_url(github_auth_settings: Settings
 def test_transport_rejects_untrusted_base_url(github_auth_settings: Settings) -> None:
     import dataclasses
 
-    settings = dataclasses.replace(github_auth_settings, github_api_base_url="http://evil.example")
+    settings = dataclasses.replace(
+        github_auth_settings, github_api_base_url="https://api.github.com"
+    )
+    object.__setattr__(settings, "github_api_base_url", "http://evil.example")
     with pytest.raises(ValueError, match="must use HTTPS"):
         GitHubTransport(settings, opener=FakeOpener([]))
+    settings = dataclasses.replace(github_auth_settings, github_api_base_url="https://api.github.com")
+    object.__setattr__(settings, "github_api_base_url", "https://evil.example")
     with pytest.raises(ValueError, match="untrusted GitHub API origin"):
-        GitHubTransport(
-            dataclasses.replace(github_auth_settings, github_api_base_url="https://evil.example"),
-            opener=FakeOpener([]),
-        )
+        GitHubTransport(settings, opener=FakeOpener([]))
 
 
 def test_transport_rejects_write_methods(github_auth_settings: Settings) -> None:
