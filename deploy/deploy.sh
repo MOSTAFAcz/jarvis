@@ -653,7 +653,7 @@ connection.close()
 PY
 REMOTE
 )"
-[[ "$schema_info" == *"schema_version=7 integrity=ok schema_phase=7"* ]] || {
+[[ "$schema_info" == *"schema_version=10 integrity=ok schema_phase=10"* ]] || {
   echo "deploy aborted: unexpected post-migration schema: $schema_info" >&2
   exit 1
 }
