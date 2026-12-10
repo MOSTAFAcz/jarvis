@@ -393,7 +393,7 @@ fail() {
 [[ "$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64" ]] || fail "expected aarch64"
 [[ "${VERSION_ID:-}" == "13" ]] || fail "expected Debian version 13"
 [[ "$(python3 --version | awk '{print $2}')" == "3.13.5" ]] || fail "expected Python 3.13.5"
-for tool in git rsync curl tar sha256sum python3 systemctl journalctl fuser; do
+for tool in rsync curl tar sha256sum python3 systemctl journalctl fuser; do
   command -v "$tool" >/dev/null 2>&1 || fail "missing required tool: $tool"
 done
 id -u jarvis >/dev/null 2>&1 || fail "user jarvis does not exist"
