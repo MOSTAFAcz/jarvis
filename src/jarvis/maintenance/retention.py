@@ -23,6 +23,7 @@ from jarvis.core.config import Settings, load_settings
 from jarvis.core.logging import configure_logging
 from jarvis.database.database import Database
 from jarvis.github.repository import retention_cleanup_github_events
+from jarvis.infra_monitoring.repository import retention_cleanup_infra_monitoring
 from jarvis.notifications.repository import retention_cleanup_notifications
 from jarvis.web_monitoring.repository import retention_cleanup_web_monitoring
 
@@ -32,6 +33,7 @@ RETENTION_ENV_VAR = "JARVIS_RETENTION_ENABLED"
 GITHUB_EVENTS_RETENTION_DAYS = 180
 NOTIFICATIONS_RETENTION_DAYS = 90
 WEB_MONITORING_RETENTION_DAYS = 90
+INFRA_MONITORING_RETENTION_DAYS = 90
 _TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
@@ -44,9 +46,12 @@ class RetentionOutcome:
     notifications_deleted: int = 0
     web_checks_deleted: int = 0
     web_findings_deleted: int = 0
+    infra_checks_deleted: int = 0
+    infra_findings_deleted: int = 0
     github_error: str | None = None
     notifications_error: str | None = None
     web_monitoring_error: str | None = None
+    infra_monitoring_error: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -54,6 +59,7 @@ class RetentionOutcome:
             self.github_error is None
             and self.notifications_error is None
             and self.web_monitoring_error is None
+            and self.infra_monitoring_error is None
         )
 
 
@@ -146,15 +152,41 @@ def run_retention(
             web_findings_deleted,
         )
 
+    infra_checks_deleted = 0
+    infra_findings_deleted = 0
+    infra_monitoring_error: str | None = None
+    try:
+        infra_result = retention_cleanup_infra_monitoring(
+            database,
+            older_than_days=INFRA_MONITORING_RETENTION_DAYS,
+            now=now,
+        )
+        infra_checks_deleted = int(infra_result.get("infra_checks_deleted", 0))
+        infra_findings_deleted = int(infra_result.get("infra_findings_deleted", 0))
+    except Exception as exc:
+        infra_monitoring_error = type(exc).__name__
+        logger.exception("event=retention.infra_monitoring_cleanup.error")
+    else:
+        logger.info(
+            "event=retention.infra_monitoring_cleanup.done "
+            "retention_days=%d checks_deleted=%d findings_deleted=%d",
+            INFRA_MONITORING_RETENTION_DAYS,
+            infra_checks_deleted,
+            infra_findings_deleted,
+        )
+
     return RetentionOutcome(
         enabled=True,
         github_events_deleted=github_deleted,
         notifications_deleted=notifications_deleted,
         web_checks_deleted=web_checks_deleted,
         web_findings_deleted=web_findings_deleted,
+        infra_checks_deleted=infra_checks_deleted,
+        infra_findings_deleted=infra_findings_deleted,
         github_error=github_error,
         notifications_error=notifications_error,
         web_monitoring_error=web_monitoring_error,
+        infra_monitoring_error=infra_monitoring_error,
     )
 
 
@@ -215,11 +247,14 @@ def main(
 
     logger.info(
         "event=retention.completed github_events_deleted=%d notifications_deleted=%d "
-        "web_checks_deleted=%d web_findings_deleted=%d",
+        "web_checks_deleted=%d web_findings_deleted=%d "
+        "infra_checks_deleted=%d infra_findings_deleted=%d",
         outcome.github_events_deleted,
         outcome.notifications_deleted,
         outcome.web_checks_deleted,
         outcome.web_findings_deleted,
+        outcome.infra_checks_deleted,
+        outcome.infra_findings_deleted,
     )
     return 0
 

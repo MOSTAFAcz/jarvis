@@ -72,8 +72,8 @@ Historické baseline (WP-01–WP-06) používaly tehdejší počty testů 370/37
 | Deployment templates, rollback, Discord start policy | Hotovo jako šablona a testy; lokální WP-08 deployment rehearsal 50/50 PASS; Pi nebyl nasazen |
 | Retence DB dat (GitHub events 180 dní, notifikace 90 dní, audit bez mazání) | Implementováno a testováno; maintenance runner a timer jsou defaultně vypnuté/neinstalované |
 | Technické logy 30 dní | Schválená politika; automatizovaná rotace není součástí DB runneru a nebyla implementována |
-| Web monitoring | Plánováno, neimplementováno |
-| Server/network monitoring | Plánováno, neimplementováno |
+| Web monitoring | Implementováno v main (WP-12), lokálně ověřeno; Pi produkce neověřena (WP-13) |
+| Server/network monitoring | Implementováno lokálně ve WP-14 worktree (default OFF), netestováno na Pi; migrační konflikt 011/012 s notification fixem nevyřešen |
 | Voice/TTS/Piper, obousměrná hlasová komunikace | Plánováno/navrženo, neimplementováno |
 | Telefonní hovory | Volitelné, pouze navrženo |
 | Akcie, trhy, zprávy | Plánováno, neimplementováno |

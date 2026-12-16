@@ -84,12 +84,12 @@ def _run_concurrent_initialize(database_path: Path, workers: int) -> list[Except
 
 def _assert_schema_current(database_path: Path) -> None:
     with Database(database_path).connection() as connection:
-        assert current_version(connection) == 10
+        assert current_version(connection) == 12
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         phase = connection.execute(
             "SELECT value FROM app_meta WHERE key = 'schema_phase'"
         ).fetchone()
-        assert phase is not None and str(phase[0]) == "10"
+        assert phase is not None and str(phase[0]) == "12"
         tables = {
             str(row[0])
             for row in connection.execute(
@@ -98,6 +98,20 @@ def _assert_schema_current(database_path: Path) -> None:
         }
         assert "discord_command_state" in tables
         assert "notification_deliveries_new" not in tables
+        delivery_columns = {
+            str(row[1])
+            for row in connection.execute(
+                "PRAGMA table_info(notification_deliveries)"
+            )
+        }
+        assert "priority" in delivery_columns
+        indexes = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        assert "idx_notification_deliveries_unique_priority" in indexes
 
 
 def test_concurrent_initialize_on_empty_database(tmp_path: Path) -> None:

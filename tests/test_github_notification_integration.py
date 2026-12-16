@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from dataclasses import dataclass
 from typing import Any
 
@@ -333,3 +334,37 @@ def test_api_failure_stays_retryable(settings: Settings) -> None:
         asyncio.run(handler.handle(job))
 
     assert getattr(exc_info.value, "retryable", True) is True
+
+
+def test_concurrent_handlers_escalate_once(settings: Settings) -> None:
+    # Two workers process the same delivery after a lease-expiry race; the
+    # outbox must still contain exactly one baseline and one escalation delivery.
+    database = _database(settings)
+    engine = _engine(database)
+    analyzer = StubAnalyzer(FakeAnalysis("critical", requires_human_attention=True))
+    handler, job = _handler(settings, database, engine, analyzer)
+
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+
+    def process() -> None:
+        barrier.wait()
+        try:
+            asyncio.run(handler.handle(job))
+        except BaseException as exc:  # noqa: BLE001 - surfaced in assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=process) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    notifications = _rows(database, "SELECT priority FROM notification_events")
+    assert notifications == [("P1",)]
+    priorities = sorted(
+        str(row[0])
+        for row in _rows(database, "SELECT priority FROM notification_deliveries")
+    )
+    assert priorities == ["P1", "P2"]

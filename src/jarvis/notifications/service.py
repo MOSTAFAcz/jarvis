@@ -243,6 +243,7 @@ class NotificationEngine:
             updated_at=stamp,
         )
         notification, inserted = repository.create_notification(self.database, candidate)
+        repairing = False
         if inserted:
             repository.insert_audit(
                 self.database,
@@ -271,6 +272,13 @@ class NotificationEngine:
                 detail=f"priority={level.value} source={source_name}",
                 now=stamp,
             )
+        elif level is notification.priority:
+            # Same priority seen again (for example a retry after a crash
+            # between the notification write and the delivery insert). Do not
+            # re-notify at a lower priority, but still attempt to (re)queue the
+            # delivery so an interrupted write can complete. The unique
+            # (notification_id, adapter, priority) index keeps this idempotent.
+            repairing = True
         else:
             repository.insert_audit(
                 self.database,
@@ -282,6 +290,7 @@ class NotificationEngine:
             )
             return notification
 
+        queued = 0
         for adapter_name in allowed:
             delivery_id = repository.create_delivery(
                 self.database,
@@ -290,7 +299,19 @@ class NotificationEngine:
                 recipient=safe_recipient,
                 max_attempts=self.policy.max_attempts,
                 now=stamp,
+                priority=level,
             )
+            if delivery_id is None:
+                repository.insert_audit(
+                    self.database,
+                    notification_id=notification.id,
+                    delivery_id=None,
+                    outcome="escalation_delivery_duplicate",
+                    detail=f"adapter={adapter_name} priority={level.value}",
+                    now=stamp,
+                )
+                continue
+            queued += 1
             repository.insert_audit(
                 self.database,
                 notification_id=notification.id,
@@ -299,6 +320,26 @@ class NotificationEngine:
                 detail=f"adapter={adapter_name}",
                 now=stamp,
             )
+        if repairing:
+            if queued:
+                repository.insert_audit(
+                    self.database,
+                    notification_id=notification.id,
+                    delivery_id=None,
+                    outcome="delivery_repaired",
+                    detail=f"priority={level.value} source={source_name}",
+                    now=stamp,
+                )
+            else:
+                repository.insert_audit(
+                    self.database,
+                    notification_id=notification.id,
+                    delivery_id=None,
+                    outcome="duplicate",
+                    detail=f"priority={level.value} source={source_name}",
+                    now=stamp,
+                )
+                return notification
         return notification
 
     def current_priority(self, *, source_key: str) -> Priority | None:

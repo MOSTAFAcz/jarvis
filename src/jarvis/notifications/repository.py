@@ -15,7 +15,7 @@ from .models import Delivery, Notification, NotificationState, Priority
 DELIVERY_COLUMNS = (
     "id, notification_id, adapter, recipient, state, attempts, max_attempts, "
     "run_after, lease_until, worker_id, claim_token, last_error, message_id, "
-    "created_at, updated_at"
+    "created_at, updated_at, priority"
 )
 
 
@@ -73,6 +73,7 @@ def _delivery_from_row(row: Mapping[str, Any]) -> Delivery:
         message_id=str(row["message_id"]) if row["message_id"] is not None else None,
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        priority=Priority(str(row["priority"])),
     )
 
 
@@ -172,14 +173,16 @@ def create_delivery(
     recipient: str,
     max_attempts: int,
     now: str,
-) -> int:
+    priority: Priority = Priority.P3,
+) -> int | None:
     with database.connection() as connection:
         cursor = connection.execute(
             "INSERT INTO notification_deliveries "
             "(notification_id, adapter, recipient, state, attempts, max_attempts, "
             "run_after, lease_until, worker_id, claim_token, last_error, message_id, "
-            "created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, 0, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)",
+            "created_at, updated_at, priority) "
+            "VALUES (?, ?, ?, ?, 0, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?) "
+            "ON CONFLICT (notification_id, adapter, priority) DO NOTHING",
             (
                 notification_id,
                 adapter,
@@ -189,10 +192,12 @@ def create_delivery(
                 now,
                 now,
                 now,
+                priority.value,
             ),
         )
+        inserted = cursor.rowcount > 0
         connection.commit()
-    return int(cursor.lastrowid)
+    return int(cursor.lastrowid) if inserted else None
 
 
 def has_recent_delivery(

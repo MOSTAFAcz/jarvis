@@ -2,13 +2,13 @@
 
 ## Výchozí bod
 
-- Datum ověření: 2026-12-08.
-- Branch: `feature/m7-incident-analysis`.
-- Commit: aktuální release-candidate HEAD viz `PROJECT_STATUS.md` (WP-09 commity jsou uvedeny níže).
-- Schema: 7.
-- Lokální testy: **403 passed, 1 warning** (čistý checkout ověřen).
+- Datum ověření: 2026-12-15.
+- Branch: `wp/13-production-stabilization` v worktree `/tmp/wp14-staging` (base `a66bf71` = notification fix + WP-12).
+- Commit: `a66bf71` (notification fix schema 11) + WP-12 merge + WP-13/WP-14 uncommitted changes.
+- Schema: 12 (`user_version=12`, `app_meta.schema_phase='12'` v worktree). Main baseline: schema 11.
+- Lokální testy: **581 passed, 1 warning** (exit 0).
 - Pi: release nenasazen, žádné SSH volání nebylo provedeno; lokální WP-08 deployment rehearsal 50/50 PASS.
-- Playbook: soubory `00`–`09`, `ADR.md` a `PROJECT_STATUS.md` jsou součástí WP-09 commitů.
+- Playbook: soubory `00`–`09`, `ADR.md` a `PROJECT_STATUS.md` aktualizovány pro WP-13/WP-14.
 
 ## Cílový systém
 
@@ -192,3 +192,16 @@ Rozhodnutí WP-03: žádný z níže uvedených dluhů se nepřesouvá do WP-03 
 - Pokud se přidá migrace, aktualizuje se `02_ARCHITECTURE.md`, `04_DEVELOPMENT.md`, `05_TESTING_AND_QUALITY.md`, `07_DEPLOYMENT_AND_ROLLBACK.md` a `PROJECT_STATUS.md`.
 - Pokud se v `PROJECT_STATUS.md` objeví nové riziko, zařadí se do tabulky výše podle závislosti; bez tohoto zařazení se nepředpokládá oprava v aktuálním balíčku.
 - Agent se zastaví na hranici právě dokončeného balíčku a nezačne další bez výslovného zadání nebo schválení.
+
+### WP-13 – Production stabilization (web monitoring)
+
+- **Stav:** lokálně dokončeno v worktree `/tmp/wp14-staging` (2026-12-15), **uncommitted**, Pi neověřeno.
+- **Provedeno:** docs/schema/deploy reconciliation (schema 10/11/12 chain), local gates (ruff/pytest/git diff --check/bash -n), status doc `WP-13_PRODUCTION_STABILIZATION.md`.
+- **Blokátory:** no Pi SSH creds; no production verification/deploy.
+
+### WP-14 – Server/network monitoring
+
+- **Stav:** lokálně implementováno v `/tmp/wp14-staging` (2026-12-15), **uncommitted**, default OFF, Pi neověřeno.
+- **Provedeno:** migration `012_infra_monitoring.sql` (phase 12), `infra_monitoring` package (host/TCP/DNS/ICMP/service probes, threshold evaluation, dedupe/outbox, lease-safe worker, bootstrap, retention), read-only `/infra/admin/*`, config/lifecycle/router/retention/deploy wiring, tests.
+- **Kritický konflikt:** migration number **012** follows notification fix `011`; both isolated. Safe sequential plan: merge notification fix as 011 first; then WP-14 as 012 (already done here); preserve both histories; rerun full suite.
+- **Blokátory:** integration order decision; Pi SSH; explicit commit/push approval.

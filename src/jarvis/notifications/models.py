@@ -60,3 +60,4 @@ class Delivery:
     message_id: str | None
     created_at: str
     updated_at: str
+    priority: Priority = Priority.P3

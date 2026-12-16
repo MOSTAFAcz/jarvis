@@ -132,7 +132,7 @@ def test_deployment_documentation_lists_required_secrets_and_app_settings() -> N
         "bash -s",
         "sudo -u jarvis",
         "0640",
-        "schema_version=7 integrity=ok schema_phase=7",
+        "schema_version=12 integrity=ok schema_phase=12",
         "installed package's migrations directory",
         "Four-hour stability window",
         "Twenty-four-hour soak",
@@ -184,7 +184,9 @@ def test_migration_chain_is_contiguous_and_current() -> None:
         "007_discord_hardening.sql",
         "008_web_monitoring.sql",
         "009_web_monitoring_leases.sql",
-    "010_web_monitoring_incident_analyses.sql",
+        "010_web_monitoring_incident_analyses.sql",
+        "011_notification_delivery_priority.sql",
+        "012_infra_monitoring.sql",
     ]
     indexes = (migrations_dir / "004_queue_indexes.sql").read_text(encoding="utf-8")
     assert "CREATE INDEX IF NOT EXISTS idx_github_audit_delivery_outcome" in indexes
@@ -223,3 +225,9 @@ def test_migration_chain_is_contiguous_and_current() -> None:
     assert "finding_id" in incidents
     assert "monitor_id" in incidents
     assert "UPDATE app_meta SET value = '10' WHERE key = 'schema_phase';" in incidents
+    priority = (
+        migrations_dir / "011_notification_delivery_priority.sql"
+    ).read_text(encoding="utf-8")
+    assert "ADD COLUMN priority" in priority
+    assert "idx_notification_deliveries_unique_priority" in priority
+    assert "UPDATE app_meta SET value = '11' WHERE key = 'schema_phase';" in priority
