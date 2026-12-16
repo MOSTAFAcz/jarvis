@@ -19,6 +19,7 @@ from jarvis.database.database import Database
 from jarvis.github.api import create_github_components
 from jarvis.github.handler import GitHubJobHandler
 from jarvis.github.worker import GitHubWorker
+from jarvis.infra_monitoring.worker import InfraMonitorWorker, InfraMonitorWorkerConfig
 from jarvis.notifications.service import NotificationEngine, OutboxOnlyAdapter
 from jarvis.web_monitoring.worker import WebMonitorWorker, WebMonitorWorkerConfig
 
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI, settings: Settings) -> AsyncIterator[None]:
     app.state.started_at = time.monotonic()
     app.state.worker = None
     app.state.web_monitor_worker = None
+    app.state.infra_monitor_worker = None
     app.state.github_api = None
     app.state.incident_analyzer = None
     app.state.notification_engine = None
@@ -113,6 +115,29 @@ async def lifespan(app: FastAPI, settings: Settings) -> AsyncIterator[None]:
                 raise
             app.state.web_monitor_worker = web_worker
             logger.info("event=web_monitor.worker.enabled worker_id=%s", web_worker.worker_id)
+        if settings.infra_monitoring_enabled and settings.infra_monitoring_worker_enabled:
+            if notifier is None:
+                discord_adapter_for_notifier = discord_adapter or OutboxOnlyAdapter("discord")
+                notifier = NotificationEngine(
+                    database, adapters=[discord_adapter_for_notifier]
+                )
+                app.state.notification_engine = notifier
+            infra_worker = InfraMonitorWorker(
+                database,
+                notifier=notifier,
+                config=InfraMonitorWorkerConfig(
+                    poll_seconds=settings.infra_monitoring_poll_seconds,
+                    lease_seconds=settings.infra_monitoring_lease_seconds,
+                    max_concurrency=settings.infra_monitoring_max_concurrency,
+                ),
+            )
+            try:
+                await infra_worker.start()
+            except Exception:
+                await infra_worker.stop()
+                raise
+            app.state.infra_monitor_worker = infra_worker
+            logger.info("event=infra_monitor.worker.enabled worker_id=%s", infra_worker.worker_id)
         yield
     finally:
         if discord_adapter is not None:
@@ -121,8 +146,12 @@ async def lifespan(app: FastAPI, settings: Settings) -> AsyncIterator[None]:
             await web_worker.stop()
         if worker is not None:
             await worker.stop()
+        infra_worker = getattr(app.state, "infra_monitor_worker", None)
+        if infra_worker is not None:
+            await infra_worker.stop()
         app.state.web_monitor_worker = None
         app.state.worker = None
+        app.state.infra_monitor_worker = None
         app.state.github_api = None
         app.state.incident_analyzer = None
         app.state.notification_engine = None

@@ -105,6 +105,16 @@ _ENV_KEYS: dict[str, str] = {
         "web_monitoring_max_attempts",
         "discord_enabled",
         "discord_channel_id",
+        "infra_monitoring_enabled",
+        "infra_monitoring_worker_enabled",
+        "infra_monitoring_interval_seconds",
+        "infra_monitoring_timeout_seconds",
+        "infra_monitoring_poll_seconds",
+        "infra_monitoring_lease_seconds",
+        "infra_monitoring_failure_threshold",
+        "infra_monitoring_max_concurrency",
+        "infra_monitoring_services",
+        "infra_monitoring_network_targets",
     )
 }
 
@@ -151,6 +161,16 @@ class Settings:
     web_monitoring_max_attempts: int = 3
     discord_enabled: bool = False
     discord_channel_id: str = ""
+    infra_monitoring_enabled: bool = False
+    infra_monitoring_worker_enabled: bool = False
+    infra_monitoring_interval_seconds: int = 60
+    infra_monitoring_timeout_seconds: float = 10.0
+    infra_monitoring_poll_seconds: float = 15.0
+    infra_monitoring_lease_seconds: int = 120
+    infra_monitoring_failure_threshold: int = 2
+    infra_monitoring_max_concurrency: int = 1
+    infra_monitoring_services: str = ""
+    infra_monitoring_network_targets: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -374,6 +394,21 @@ def _validate_values(settings: Settings) -> None:
         raise ValueError("discord_channel_id must be a numeric Discord channel ID")
     if settings.discord_enabled and not discord_channel:
         raise ValueError("discord_channel_id is required when discord_enabled=True")
+    if settings.infra_monitoring_worker_enabled and not settings.infra_monitoring_enabled:
+        raise ValueError("infra_monitoring_worker_enabled requires infra_monitoring_enabled=True")
+    if not 30 <= settings.infra_monitoring_interval_seconds <= 86400:
+        raise ValueError("infra_monitoring_interval_seconds must be between 30 and 86400")
+    if not 0 < settings.infra_monitoring_timeout_seconds <= 300:
+        raise ValueError("infra_monitoring_timeout_seconds must be between 0 and 300")
+    _require_finite_positive(
+        settings.infra_monitoring_poll_seconds, "infra_monitoring_poll_seconds"
+    )
+    if settings.infra_monitoring_lease_seconds < 30:
+        raise ValueError("infra_monitoring_lease_seconds must be at least 30")
+    if not 1 <= settings.infra_monitoring_failure_threshold <= 10:
+        raise ValueError("infra_monitoring_failure_threshold must be between 1 and 10")
+    if not 1 <= settings.infra_monitoring_max_concurrency <= 4:
+        raise ValueError("infra_monitoring_max_concurrency must be between 1 and 4")
 
 
 def _validate(settings: Settings) -> None:
@@ -457,6 +492,16 @@ def load_settings(
         "web_monitoring_max_attempts": 3,
         "discord_enabled": False,
         "discord_channel_id": "",
+        "infra_monitoring_enabled": False,
+        "infra_monitoring_worker_enabled": False,
+        "infra_monitoring_interval_seconds": 60,
+        "infra_monitoring_timeout_seconds": 10.0,
+        "infra_monitoring_poll_seconds": 15.0,
+        "infra_monitoring_lease_seconds": 120,
+        "infra_monitoring_failure_threshold": 2,
+        "infra_monitoring_max_concurrency": 1,
+        "infra_monitoring_services": "",
+        "infra_monitoring_network_targets": "",
     }
     if path is not None:
         values.update(_read_toml(path))
@@ -551,6 +596,36 @@ def load_settings(
         ),
         discord_enabled=_coerce_bool(values["discord_enabled"], "discord_enabled"),
         discord_channel_id=str(values["discord_channel_id"]).strip(),
+        infra_monitoring_enabled=_coerce_bool(
+            values["infra_monitoring_enabled"], "infra_monitoring_enabled"
+        ),
+        infra_monitoring_worker_enabled=_coerce_bool(
+            values["infra_monitoring_worker_enabled"], "infra_monitoring_worker_enabled"
+        ),
+        infra_monitoring_interval_seconds=_coerce_required_int(
+            values["infra_monitoring_interval_seconds"],
+            "infra_monitoring_interval_seconds",
+        ),
+        infra_monitoring_timeout_seconds=_coerce_float(
+            values["infra_monitoring_timeout_seconds"], "infra_monitoring_timeout_seconds"
+        ),
+        infra_monitoring_poll_seconds=_coerce_float(
+            values["infra_monitoring_poll_seconds"], "infra_monitoring_poll_seconds"
+        ),
+        infra_monitoring_lease_seconds=_coerce_required_int(
+            values["infra_monitoring_lease_seconds"],
+            "infra_monitoring_lease_seconds",
+        ),
+        infra_monitoring_failure_threshold=_coerce_required_int(
+            values["infra_monitoring_failure_threshold"],
+            "infra_monitoring_failure_threshold",
+        ),
+        infra_monitoring_max_concurrency=_coerce_required_int(
+            values["infra_monitoring_max_concurrency"],
+            "infra_monitoring_max_concurrency",
+        ),
+        infra_monitoring_services=str(values["infra_monitoring_services"]),
+        infra_monitoring_network_targets=str(values["infra_monitoring_network_targets"]),
     )
     _validate(settings)
     return settings

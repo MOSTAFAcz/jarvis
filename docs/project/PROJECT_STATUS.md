@@ -1,31 +1,38 @@
 # PROJECT STATUS
 
-Poslední ověření: 2026-12-08.
+Last verified: 2026-12-15 (local only; no Pi access).
 
 ## Základní stav
 
 | Položka | Stav |
 |---|---|
-| Branch | `feature/m7-incident-analysis` |
-| Poslední validovaný commit | `9f4c9fe` (`docs(status): record WP-09 release-candidate verification`); tento následný status refresh je pouze dokumentační |
-| Předchozí základ před WP-09 | `e7b1037` (`feat(retention): add disabled-by-default maintenance runner`) |
-| WP-09 commity | `1553adb`, `883fa09`, `7f67ea4`, `265a750`, `46dd2dc`, `410fe07`, `5e0b01d`, `9f4c9fe`; tento následný status refresh je dokumentační |
-| Push/merge | Žádný; vše je pouze lokálně commitnuté |
-| Pracovní strom | Po tomto status refreshi čistý |
-| Schema | 7 (`user_version=7`, `app_meta.schema_phase='7'`), bez nové migrace |
-| Lokální testy (pracovní strom) | `bash -n deploy/deploy.sh` OK; `.venv/bin/ruff check .` OK; `git diff --check` OK; `pytest --override-ini addopts=` → **403 passed, 1 warning**, 133.63s, exit **0** |
-| Čistý checkout (git archive `9f4c9fe`) | Import `jarvis`, `jarvis.main` a retention runneru OK z čistého `src`; collect **403 tests**; plná sada **403 passed, 1 warning**, 131.93s, exit **0** |
-| Retenční import | `jarvis.maintenance.retention` import OK, hodnoty `180` a `90` |
-| Raspberry Pi | Tento release nenasazen; žádné SSH/Pi/deploy v tomto úkolu. Lokální WP-08 deployment rehearsal **50/50 PASS** |
-| Externí API | Žádné živé GitHub/Discord/Ollama volání |
-| Skutečné secrets | Žádné reálné credentials v kontrolovaném diffu ani untracked dokumentaci; backup zůstává citlivý a mimo repo |
-| Runtime architektura | Bez nových služeb a migrací; retention timer a Discord zůstávají vypnuté/neinstalované |
+| Worktree / branch | `/tmp/wp14-staging`, branch `wp/13-production-stabilization` (base `a66bf71` = notification fix + WP-12) |
+| Main baseline | `a66bf71` (notification fix schema 11 + WP-12 web monitoring) |
+| WP-13/WP-14 commits | **None** (uncommitted working-tree changes only; no commit/push without explicit approval) |
+| Schema (this worktree) | 12 (`user_version=12`, `app_meta.schema_phase='12'`) via migrations 001–012 incl. `012_infra_monitoring.sql` (WP-14). Main remains at schema 11. |
+| Lokální testy (worktree) | `bash -n deploy/deploy.sh` OK; `.venv/bin/python -m ruff check src tests` OK; `git diff --check` OK; `PYTHONPATH=/tmp/wp14-staging/src /home/chlup/jarvis/.venv/bin/python -m pytest -q` → **581 passed, 1 warning** (StarletteDeprecationWarning), exit 0 |
+| Raspberry Pi | NOT verified. SSH `chlup@jarvis` failed (`Permission denied (publickey,password)`); no live checks, no deploy/restart, no production config change. |
+| Externí API / secrets | No live GitHub/Discord/Ollama calls. No real credentials added. |
 
-## Release decision
+## Co je hotové (lokálně v tomto worktree)
 
-- **Lokální release candidate: READY** – kód, testy, playbook a čistý checkout jsou konzistentní; kritický import blocker je opraven.
-- **Pi produkce: NOT READY** – chybí skutečný Pi rehearsál/deploy, ARM64/Python 3.13 wheel ověření, reálné env soubory, živé kontrakty a rozhodnutí o aktivaci retenčního timeru.
-- Doporučení: použít tento stav jako release candidate pro schválený Pi rehearsál, nikoli jako důkaz produkčního provozu.
+- WP-12 web monitoring baseline present from main (schema 11, read-only `/web/admin`, worker/pipeline, outbox integration).
+- **WP-13 production stabilization (docs/verification only):** stale schema/deploy docs reconciled to schema 12 chain; added `docs/project/WP-13_PRODUCTION_STABILIZATION.md`; local gates run.
+- **WP-14 server/network monitoring (local, not deployed):** additive migration `012_infra_monitoring.sql`; `jarvis.infra_monitoring` package (host/TCP/DNS/ICMP/systemd-service probes, threshold evaluation, dedupe/outbox findings, lease-safe worker, bootstrap, retention); read-only local admin API `/infra/admin/*`; config/env validation; lifecycle wiring; deploy script/README updated for schema 12. Feature is default OFF.
+
+## Migration conflict (critical)
+
+- This worktree adds `src/jarvis/database/migrations/012_infra_monitoring.sql` (schema phase 12, infra tables).
+- Branch `fix/notification-escalation-idempotency` (`a66bf71`, awaiting push approval) adds `011_notification_delivery_priority.sql` (schema phase 11, notification delivery priority/idempotency).
+- **Both cannot be merged unchanged.** Sequential plan: merge notification fix as 011 first (already on its branch, 514 tests passed); then WP-14 is already rebased as 012 (this worktree). Preserve both migration files/histories; never overwrite either.
+
+## Open / blocked
+
+- Pi production verification blocked (no SSH creds).
+- Notification escalation fix not pushed/merged (awaiting explicit approval).
+- WP-14/WP-13 work not committed (awaiting explicit approval).
+- Technické logy 30 dní: policy only, no automated rotation.
+- Discord exactly-once not guaranteed.
 
 ## Co je hotové v kódu
 
@@ -34,9 +41,9 @@ Poslední ověření: 2026-12-08.
 - Lokální Ollama incident analýza s prompt-injection obranou a strict JSON validací.
 - Notification outbox, P1/P2/P3, dedupe, cooldown, eskalace, retry a ACK.
 - Samostatný Discord text bot s allowlistovaným ACK, cursor/claim a reconciliation.
-- Migrace 001–007 a deploy šablony/systemd units s testy rollbacku a safety.
+- Migrace 001–012 a deploy šablony/systemd units s testy rollbacku a safety.
 - M8.2.5 reliability opravy v kódu a testech.
-- Doménová DB retence: GitHub events 180 dní, notifikace 90 dní, audit bez mazání, ochrana rozpracovaných.
+- Doménová DB retence: GitHub events 180 dní, notifikace 90 dní, infra monitoring 90 dní, audit bez mazání, ochrana rozpracovaných.
 - Disabled-by-default retention maintenance runner a systemd šablony; timer není nainstalovaný ani aktivovaný.
 
 ## WP-09 – provedené opravy
@@ -55,32 +62,24 @@ Poslední ověření: 2026-12-08.
 - **WP-07A-2 (hotovo, commit `8e71821`)** – souběžná inicializace DB je serializována v migrátoru; `BEGIN IMMEDIATE`, re-check `user_version`, WAL retry; ověřeno deterministickými testy.
 - **WP-07A-3 (hotovo, commit `e7b1037`; doplněno ve WP-09 `1553adb`)** – runner je defaultně vypnutý, chrání pending/in-progress a audit. Původní commit sám o sobě neobsahoval GitHub cleanup funkci, takže HEAD byl při importu nefunkční; WP-09 to opravil a otestoval.
 
-## WP-11A – Deployment/rollback hardening (tento worktree, sandbox-only ověření)
-
-- Worktree: `/home/chlup/jarvis-wp11a`, branch `wp/11a-deployment-recovery` (base `3790514`). Nedotčeno `/home/chlup/jarvis`, žádný SSH/Pi/produkční deploy/rollback/push/merge.
-- Commity v tomto úsilí (relevantní): `61bf2ae fix(deploy): harden deploy/rollback flow with rollback_remote helper` (+ následné dokumentační úpravy v tomto kroku, zatím necommitnuté pokud nebyly přidány – viz git status). Změny: `deploy/deploy.sh`, nový `deploy/rollback_remote.sh`, úpravy deployment/retention testů dle nové logiky (sandbox harness).
-- Ověřeno lokálně v worktree: `bash -n` pro oba skripty OK, Ruff OK na dotčené testy i `ruff check .` (celý repozitář) OK, `git diff --check` OK, deployment + failure + preparation + behavior sady OK, `tests/test_retention_maintenance.py` OK, **plná `pytest -q` = 414 passed, 1 warning** (viz níže po dokončení dokumentace/commitu). **Rollback byl ověřen pouze v izolovaných testovacích sandboxech**, ne na Raspberry Pi.
-- **Zbývá:** aktivace retence na Pi (instalace/`systemctl enable --now jarvis-maintenance.timer` a `JARVIS_RETENTION_ENABLED=true`) vyžaduje samostatné schválení. Doporučení je ponechat timer vypnutý i po prvním rehearsalu.
-
 ## Retenční politika
 
-- **Audit:** `github_audit` a `notification_audit` se automaticky nemažou.
+- **Audit:** `github_audit` a `notification_audit` a `infra_audit` se automaticky nemažou.
 - **GitHub:** `github_events` 180 dní; související joby/analýzy se nemažou, pokud jsou `queued`/`running`.
 - **Notifikace:** 90 dní; `queued`/`processing` deliveries se chrání.
+- **Infra monitoring:** 90 dní; `infra_checks`/`infra_findings` se čistí analogicky.
 - **Technické logy:** schválená politika 30 dní; rotace je mimo DB a **není automatizovaná** retention runnerem. To zůstává otevřené provozní riziko.
 - **Aktivace:** timer i `JARVIS_RETENTION_ENABLED` jsou vypnuté; žádné automatické mazání neběží.
 
 ## Co není hotové
 
-- Web monitoring, server/network monitoring.
+- Web monitoring (done in main, Pi not verified).
+- Server/network monitoring (implemented locally, default OFF, Pi not verified; migration conflict unresolved).
 - TTS/Piper, hlasový výstup/vstup, obousměrná hlasová komunikace.
 - Telefonní hovory.
 - Akcie, trhy, zprávy.
 - Automatické opravy produkce a automatické obchodování; záměrně mimo rozsah.
 - Skutečný Pi deploy a Pi rehearsál.
-- Živé kontraktní testy GitHub/Discord/Ollama.
-- Automatická 30denní rotace technických logů.
-- Obecný monitorovací framework, plugin registry ani polymorfní event tabulka; záměrně neexistují.
 
 ## Playbook a stav balíčků
 
@@ -97,6 +96,8 @@ Poslední ověření: 2026-12-08.
 | WP-07 Deployment | hotovo (lokálně + WP-11A sandbox hardening) | Lokální rehearsal 50/50 PASS; WP-11A změny ověřeny v izolovaném sandboxu; reálný Pi rehearsál/deploy nezačat |
 | WP-08 Communication | hotovo | Text a Discord hotové; hlas pouze navržen |
 | WP-09 Operations | hotovo | Runbooky opraveny; chybí reálná Pi zkušenost |
+| WP-13 Production Stabilization | docs/verification only | Lokalní gates OK, Pi blocked |
+| WP-14 Server/Network Monitoring | implementováno lokálně | default OFF, netestováno na Pi; migrační konflikt nevyřešen |
 
 ## Architektonická rozhodnutí WP-02
 
@@ -117,32 +118,4 @@ Vlastník a závislost každého rizika jsou v `03_ROADMAP.md` v sekci „Techni
 5. **Vyřešeno ve WP-09:** migrace 007 má mid-failure test se zachováním dat (`46dd2dc`).
 6. **Vyřešeno ve WP-09:** hostitelské absolutní cesty odstraněny; čistý checkout prošel (`265a750`).
 7. **Vyřešeno ve WP-09:** README sjednocen na interaktivní sudo (`410fe07`).
-8. Mix nového schema 7 a starého kódu je považován za incident; migrace probíhá před swapem.
-9. `claim_due_deliveries()` nefiltruje adapter; před druhým delivery kanálem je nutná oprava.
-10. Cooldown nefiltruje stav doručení; `dead` pokus může potlačit novou notifikaci.
-11. **DB retence vyřešena:** GitHub 180 dní, notifikace 90 dní, audit bez mazání. **Technické logy 30 dní jsou politika, ale automatická rotace není implementována.**
-12. Deploy nekontroluje deklarovaný mode `0640` env/config.
-13. **Vyřešeno ve WP-09:** `Settings` validuje při konstrukci i `replace()` (`883fa09`).
-14. **Vyřešeno ve WP-09:** lifespan uklízí worker při selhání startu (`7f67ea4`).
-15. Webhook může být přijat i při vypnutém workeru; accepted jobs pak nemají konzumenta.
-16. AI cache je klíčována pouze `delivery_id`, nikoli hashem kontextu.
-17. Deploy skript a testy tvrdě očekávají verzi 7 a migrace 001–007; migrace 008 vyžaduje aktualizaci.
-18. **Vyřešeno v WP-07A-2:** souběžný start nezdvojí migraci ani nenechá DB na neúplné verzi.
-19. **WP-07A-3 runner je implementován, ale neaktivní:** timer ani `JARVIS_RETENTION_ENABLED=true` nejsou aktivní; skutečné mazání vyžaduje explicitní schválení a instalaci.
-20. ARM64/Python 3.13 wheel dostupnost pro cílový Pi nebyla ověřena v tomto prostředí.
-
-## Schválení potřebná před dalším postupem
-
-- `git push`, merge nebo jakákoli změna vzdáleného repozitáře: výslovné schválení.
-- SSH, Pi, deploy, migrace na Pi, restart služeb, rollback: výslovné schválení.
-- Změna produkční konfigurace nebo secrets: výslovné schválení.
-- Reálné externí akce nad rámec read-only odběru a textových notifikací: výslovné schválení.
-- Aktivace retention timeru nebo Discord bota: výslovné schválení.
-- Automatické opravy, obchodování, telefonie: záměrně zakázáno bez nového návrhu a schválení.
-
-## Doporučený další krok
-
-1. Explicitně schválit Pi rehearsál a připravit reálné env soubory mimo repo.
-2. Na Pi ověřit Debian 13/aarch64/Python 3.13 a dostupnost wheelů.
-3. Provést read-only preflight, zálohu a rehearsál; teprve potom rozhodnout o produkčním deployi.
-4. Ponechat retention timer i Discord start vypnuté, dokud neproběhne samostatné schválení.
+8. Mix nového schema 12 a starého kódu je považován za incident; migrace probíhá před swapem.

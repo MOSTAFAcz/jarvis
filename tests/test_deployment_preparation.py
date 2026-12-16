@@ -132,7 +132,7 @@ def test_deployment_documentation_lists_required_secrets_and_app_settings() -> N
         "bash -s",
         "sudo -u jarvis",
         "0640",
-        "schema_version=11 integrity=ok schema_phase=11",
+        "schema_version=12 integrity=ok schema_phase=12",
         "installed package's migrations directory",
         "Four-hour stability window",
         "Twenty-four-hour soak",
@@ -186,6 +186,7 @@ def test_migration_chain_is_contiguous_and_current() -> None:
         "009_web_monitoring_leases.sql",
         "010_web_monitoring_incident_analyses.sql",
         "011_notification_delivery_priority.sql",
+        "012_infra_monitoring.sql",
     ]
     indexes = (migrations_dir / "004_queue_indexes.sql").read_text(encoding="utf-8")
     assert "CREATE INDEX IF NOT EXISTS idx_github_audit_delivery_outcome" in indexes
