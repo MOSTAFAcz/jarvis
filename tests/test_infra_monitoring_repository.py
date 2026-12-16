@@ -85,11 +85,11 @@ def test_migration_010_to_012_preserves_existing_data(database: Database) -> Non
 
     with database.connection() as connection:
         from jarvis.database.migrator import current_version
-        assert current_version(connection) == 12
+        assert current_version(connection) == 13
         phase = connection.execute(
             "SELECT value FROM app_meta WHERE key = 'schema_phase'"
         ).fetchone()[0]
-        assert phase == "12"
+        assert phase == "13"
         assert connection.execute("SELECT COUNT(*) FROM github_events").fetchone()[0] == 1
         collect = repo.infra_counts(database)
         assert collect["targets"] == 0

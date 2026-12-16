@@ -31,6 +31,7 @@ Starší dokumentace obsahuje známý drift; WP-09 jej v rámci release review o
 - Release-candidate commit: viz aktuální `git log -1` a `PROJECT_STATUS.md` (WP-09 commity jsou uvedeny v STATUS).
 - Working tree: čistý po dokončení WP-09 commitů.
 - Aktuální schema verze: `7` (`app_meta.schema_phase='7'`).
+- Poznámka: po WP-15 integraci je cílová schema verze `13` (`app_meta.schema_phase='13'`) na integrační větvi `wp/15-ai-extension-integration`.
 - Lokální validace pracovního stromu i čistého checkoutu: `403 passed, 1 warning`.
 - Raspberry Pi: tento release **není nasazen**; v tomto úkolu nebyl proveden žádný SSH/Pi zásah, takže produkční stav nebyl nezávisle ověřen.
 

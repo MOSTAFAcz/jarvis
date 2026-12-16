@@ -1,16 +1,16 @@
 # PROJECT STATUS
 
-Last verified: 2026-12-15 (local only; no Pi access).
+Last verified: 2026-12-16 (local only; no Pi access).
 
 ## Základní stav
 
 | Položka | Stav |
 |---|---|
-| Worktree / branch | `/tmp/wp14-staging`, branch `wp/13-production-stabilization` (base `a66bf71` = notification fix + WP-12) |
-| Main baseline | `a66bf71` (notification fix schema 11 + WP-12 web monitoring) |
-| WP-13/WP-14 commits | **None** (uncommitted working-tree changes only; no commit/push without explicit approval) |
-| Schema (this worktree) | 12 (`user_version=12`, `app_meta.schema_phase='12'`) via migrations 001–012 incl. `012_infra_monitoring.sql` (WP-14). Main remains at schema 11. |
-| Lokální testy (worktree) | `bash -n deploy/deploy.sh` OK; `.venv/bin/python -m ruff check src tests` OK; `git diff --check` OK; `PYTHONPATH=/tmp/wp14-staging/src /home/chlup/jarvis/.venv/bin/python -m pytest -q` → **581 passed, 1 warning** (StarletteDeprecationWarning), exit 0 |
+| Worktree / branch | `/home/chlup/jarvis-wp15`, branch `wp/15-ai-extension-integration` (base `5505c3278e930da38bd5ba235086086a8d8916d1` = notification fix + WP-14) |
+| Main baseline | `f209abd` (initial); integration target `5505c32` includes notification fix (schema 11), WP-12 web monitoring, WP-14 infra monitoring (schema 12) |
+| WP-15 commits | **None** (uncommitted working-tree changes prepared for WP-15 AI extension integration) |
+| Schema (this worktree) | 13 (`user_version=13`, `app_meta.schema_phase='13'`) via migrations 001–013 incl. `013_ai_extension.sql`. Remote `main` remains at `f209abd` (schema 7). |
+| Lokální testy (worktree) | `bash -n deploy/deploy.sh` OK; `.venv/bin/python -m ruff check src tests` OK; `git diff --check` OK; `PYTHONPATH=/home/chlup/jarvis-wp15/src /home/chlup/jarvis/.venv/bin/python -m pytest -q` → **635 passed, 1 warning** (StarletteDeprecationWarning), exit 0 |
 | Raspberry Pi | NOT verified. SSH `chlup@jarvis` failed (`Permission denied (publickey,password)`); no live checks, no deploy/restart, no production config change. |
 | Externí API / secrets | No live GitHub/Discord/Ollama calls. No real credentials added. |
 
@@ -19,18 +19,20 @@ Last verified: 2026-12-15 (local only; no Pi access).
 - WP-12 web monitoring baseline present from main (schema 11, read-only `/web/admin`, worker/pipeline, outbox integration).
 - **WP-13 production stabilization (docs/verification only):** stale schema/deploy docs reconciled to schema 12 chain; added `docs/project/WP-13_PRODUCTION_STABILIZATION.md`; local gates run.
 - **WP-14 server/network monitoring (local, not deployed):** additive migration `012_infra_monitoring.sql`; `jarvis.infra_monitoring` package (host/TCP/DNS/ICMP/systemd-service probes, threshold evaluation, dedupe/outbox findings, lease-safe worker, bootstrap, retention); read-only local admin API `/infra/admin/*`; config/env validation; lifecycle wiring; deploy script/README updated for schema 12. Feature is default OFF.
+- **WP-15 AI extension (prepared for integration):** migration `013_ai_extension.sql` (phase 13) adding historical context indexes, recurring patterns, trend snapshots, and structured recommendations; analysis module enhancements (context, models, Ollama client, repository, service); targeted tests in `tests/test_ai_extension.py` covering migration 13, historical context, recommendations, Ollama timeout/retry, and idempotency; deploy script/README/docs updated for schema 13 chain 001–013.
 
-## Migration conflict (critical)
+## Migration conflict (critical) – RESOLVED on integration branch
 
-- This worktree adds `src/jarvis/database/migrations/012_infra_monitoring.sql` (schema phase 12, infra tables).
-- Branch `fix/notification-escalation-idempotency` (`a66bf71`, awaiting push approval) adds `011_notification_delivery_priority.sql` (schema phase 11, notification delivery priority/idempotency).
-- **Both cannot be merged unchanged.** Sequential plan: merge notification fix as 011 first (already on its branch, 514 tests passed); then WP-14 is already rebased as 012 (this worktree). Preserve both migration files/histories; never overwrite either.
+- Notification fix migration `011_notification_delivery_priority.sql` (phase 11) and WP-14 migration `012_infra_monitoring.sql` (phase 12) are both present and sequential.
+- WP-15 original migration `008_ai_extension.sql` conflicted with existing `008_web_monitoring.sql`; resolved by renaming to `013_ai_extension.sql` (phase 13) and extending chain to 001–013.
+- All three migration sets (notification fix, WP-14, WP-15) now coexist in order 011, 012, 013 without overwriting.
 
 ## Open / blocked
 
 - Pi production verification blocked (no SSH creds).
-- Notification escalation fix not pushed/merged (awaiting explicit approval).
-- WP-14/WP-13 work not committed (awaiting explicit approval).
+- Notification escalation fix not pushed/merged to main (awaiting explicit approval); available on `fix/notification-escalation-idempotency`.
+- WP-15 integration changes prepared but not committed (awaiting full validation and explicit approval for commit/publish).
+- Git Publish Helper not available on target branch (only on `chore/git-publish-helper-integration`); publish will require manual push approval.
 - Technické logy 30 dní: policy only, no automated rotation.
 - Discord exactly-once not guaranteed.
 
@@ -41,9 +43,10 @@ Last verified: 2026-12-15 (local only; no Pi access).
 - Lokální Ollama incident analýza s prompt-injection obranou a strict JSON validací.
 - Notification outbox, P1/P2/P3, dedupe, cooldown, eskalace, retry a ACK.
 - Samostatný Discord text bot s allowlistovaným ACK, cursor/claim a reconciliation.
-- Migrace 001–012 a deploy šablony/systemd units s testy rollbacku a safety.
+- Migrace 001–013 a deploy šablony/systemd units s testy rollbacku a safety (WP-15 přidala 013).
 - M8.2.5 reliability opravy v kódu a testech.
 - Doménová DB retence: GitHub events 180 dní, notifikace 90 dní, infra monitoring 90 dní, audit bez mazání, ochrana rozpracovaných.
+- AI extension (WP-15): historical context retrieval, recurring incident detection, trend snapshots, structured recommendations persisted in new tables.
 - Disabled-by-default retention maintenance runner a systemd šablony; timer není nainstalovaný ani aktivovaný.
 
 ## WP-09 – provedené opravy

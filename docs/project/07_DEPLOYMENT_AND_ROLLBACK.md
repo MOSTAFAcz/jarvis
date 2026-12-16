@@ -36,7 +36,7 @@ Stav ke dni 2026-12-08: WP-09 release candidate **není nasazen na Pi**. Lokáln
 2. **Kontrola env:** deploy skript env soubory **nevytváří ani nedoplňuje**; ověří pouze čitelnost a oprávnění existujících `jarvis.env` a `jarvis-discord.env` a přítomnost Discord proměnných. Chybějící soubor je blokátor pro operátora.
 3. **Záloha:** timestampovaná záloha databáze, konfigurace a aktuálního release do `/var/backups/jarvis`.
 4. **Staging:** nový kód je nainstalován do samostatného release adresáře `.venv.next-<timestamp>`; starý release zůstává nedotčen.
-5. **Validace:** syntaxe skriptu, kontrola souborů, migrace na schema 7, `PRAGMA integrity_check`, kontrola `user_version` a `schema_phase`.
+5. **Validace:** syntaxe skriptu, kontrola souborů, migrace na schema 13, `PRAGMA integrity_check`, kontrola `user_version` a `schema_phase`.
 6. **Swap:** adresářová výměna `/opt/jarvis.next-*` → `/opt/jarvis` a `/opt/jarvis` → `/opt/jarvis.prev-*`; systemd units zůstávají stabilní. Přepnutí není odolné vůči výpadku napájení uprostřed swapu.
 7. **Start/health:** start `jarvis.service`; deploy health skript kontroluje `/health` a `/status`. `/github/admin/status` je samostatná ruční kontrola po startu, není součástí health skriptu. Poté volitelný start `jarvis-discord.service`.
 8. **Dokončení:** záznam výsledku, logy bez secrets, evidence v provozní dokumentaci.
@@ -53,9 +53,9 @@ Stav ke dni 2026-12-08: WP-09 release candidate **není nasazen na Pi**. Lokáln
 
 - Před migrací se vytvoří záloha.
 - Migrace se aplikují transakčně, jedna SQL migrace v jedné transakci.
-- Cílová verze je `PRAGMA user_version = 7` a `app_meta.schema_phase = '7'`.
+- Cílová verze je `PRAGMA user_version = 13` a `app_meta.schema_phase = '13'`.
 - Při selhání migrace se swap nesmí považovat za úspěšný; je nutné zastavit a analyzovat backup.
-- Pokud je detekován mix starého kódu a nového schema 7, považuje se to za incident.
+- Pokud je detekován mix starého kódu a nového schema 13, považuje se to za incident.
 
 ## Volitelná retenční údržba (WP-07A-3)
 

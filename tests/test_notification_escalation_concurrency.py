@@ -317,8 +317,8 @@ def test_migration_011_upgrades_phase_10_database_with_duplicate_deliveries(
             )
         connection.commit()
 
-        assert migrate(connection, REPO_MIGRATIONS) == 12
-        assert current_version(connection) == 12
+        assert migrate(connection, REPO_MIGRATIONS) == 13
+        assert current_version(connection) == 13
 
         columns = {
             str(row[1])
