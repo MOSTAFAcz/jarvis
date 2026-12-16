@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -40,6 +41,16 @@ class OllamaResponseError(OllamaError):
     retryable = False
 
 
+class OllamaMaxRetriesError(OllamaError):
+    """Raised when all retry attempts have been exhausted."""
+
+    def __init__(self, attempts: int, last_error: OllamaError) -> None:
+        super().__init__(f"ollama request failed after {attempts} attempts: {last_error}")
+        self.attempts = attempts
+        self.last_error = last_error
+        self.retryable = last_error.retryable
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(
         self,
@@ -63,6 +74,9 @@ class OllamaClient:
     model: str
     timeout_seconds: float = 30.0
     max_response_bytes: int = 65536
+    max_retries: int = 3
+    base_retry_delay_seconds: float = 1.0
+    max_retry_delay_seconds: float = 30.0
     opener: OpenerDirector | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -74,10 +88,39 @@ class OllamaClient:
             raise ValueError("ollama_timeout_seconds must be finite and positive")
         if self.max_response_bytes < 1:
             raise ValueError("ollama_max_response_bytes must be positive")
+        if self.max_retries < 0:
+            raise ValueError("max_retries must be non-negative")
+        if not math.isfinite(self.base_retry_delay_seconds) or self.base_retry_delay_seconds < 0:
+            raise ValueError("base_retry_delay_seconds must be finite and non-negative")
+        if not math.isfinite(self.max_retry_delay_seconds) or self.max_retry_delay_seconds < 0:
+            raise ValueError("max_retry_delay_seconds must be finite and non-negative")
+        if self.max_retry_delay_seconds < self.base_retry_delay_seconds:
+            raise ValueError("max_retry_delay_seconds must be >= base_retry_delay_seconds")
         if self.opener is None:
             object.__setattr__(self, "opener", build_opener(ProxyHandler({}), _NoRedirect()))
 
     def generate(self, *, system: str, prompt: str) -> object:
+        last_error: OllamaError | None = None
+        total_attempts = self.max_retries + 1
+        for attempt in range(total_attempts):
+            try:
+                return self._generate_once(system=system, prompt=prompt)
+            except OllamaError as exc:
+                last_error = exc
+                if not exc.retryable or attempt >= self.max_retries:
+                    break
+                delay = min(
+                    self.base_retry_delay_seconds * (2**attempt),
+                    self.max_retry_delay_seconds,
+                )
+                if delay > 0:
+                    time.sleep(delay)
+        if total_attempts <= 1 or last_error is None:
+            assert last_error is not None
+            raise last_error
+        raise OllamaMaxRetriesError(total_attempts, last_error) from last_error
+
+    def _generate_once(self, *, system: str, prompt: str) -> object:
         body = json.dumps(
             {
                 "model": self.model,

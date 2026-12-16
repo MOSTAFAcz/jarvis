@@ -207,9 +207,9 @@ PI_HOST=<operator-provided-host> JARVIS_DEPLOY_CONFIRM=DEPLOY JARVIS_DISCORD_STA
 - Any other value is rejected before preflight checks and before any SSH operation.
 - If deployment fails after a backup exists, rollback restores the exact pre-deployment `enabled`/`active` state of both services, including Discord.
 
-### Supported legacy upgrade path to schema 12 (M6.1.8 validated through schema 4)
+### Supported legacy upgrade path to schema 13 (M6.1.8 validated through schema 4)
 
-This is the upgrade path described here for moving the observed production-era Phase 1 or Phase 2 database to the current schema 12.
+This is the upgrade path described here for moving the observed production-era Phase 1 or Phase 2 database to the current schema 13.
 
 **Exact legacy starting state (observed on Pi backup `/home/jarvis/backups/jarvis-m6/20261119T184727Z/jarvis.db.backup`, verified locally):**
 
@@ -224,21 +224,21 @@ This is the upgrade path described here for moving the observed production-era P
 **How upgrade is performed (authoritative behavior):**
 
 - The application uses `Database.initialize()` / `jarvis.database.migrator.migrate()` which applies SQL migration files in order by numeric prefix when `target > PRAGMA user_version`. Migration files are applied in transactions per file: on success the file's changes are committed and `PRAGMA user_version` is advanced to that target; on failure the transaction is rolled back and the error is raised (earlier successfully committed migration files remain applied).
-- Migrations in this branch: `001_init.sql` (user_version becomes 1 after apply by migrator), `002_github.sql` (creates GitHub tables/indexes, sets `app_meta.schema_phase='2'`), `003_queue_lease.sql` (adds lease columns/indexes, sets `schema_phase='3'`), `004_queue_indexes.sql` (adds indexes, sets `schema_phase='4'`), `005_incident_analysis.sql` (creates incident-analysis table/indexes, sets `schema_phase='5'`), `006_notifications.sql` (creates notification outbox/delivery/audit tables, sets `schema_phase='6'`), `007_discord_hardening.sql` (adds leased delivery claims and persistent Discord command cursors, sets `schema_phase='7'`), `008_web_monitoring.sql` (creates web monitoring tables/indexes, sets `schema_phase='8'`), `009_web_monitoring_leases.sql` (adds monitor lease columns, sets `schema_phase='9'`), `010_web_monitoring_incident_analyses.sql` (creates incident-analysis table/indexes, sets `schema_phase='10'`), `011_notification_delivery_priority.sql` (adds delivery priority, backfills and de-duplicates existing deliveries, adds the unique delivery key, sets `schema_phase='11'`), `012_infra_monitoring.sql` (creates server/network monitoring tables/indexes, sets `schema_phase='12'`).
-- `deploy/deploy.sh` stops `jarvis.service` and any installed `jarvis-discord.service`, creates a timestamped backup (including the DB) **before** running the migration validation step, then runs a validation using the staged new code environment (`.venv.next-<timestamp>`) that calls `Database.initialize()` against the live DB and asserts the final state below. **This means the live database may be migrated to the current M8.2.5 schema during that validation step, before the new application virtualenv is promoted and before the units are installed/enabled in the final swap sequence.** If a later deployment step fails after migration has succeeded, the on-disk DB can already be at schema version 12 while the running/installed application code is still an older version — that is an unsupported mixed state.
+- Migrations in this branch: `001_init.sql` (user_version becomes 1 after apply by migrator), `002_github.sql` (creates GitHub tables/indexes, sets `app_meta.schema_phase='2'`), `003_queue_lease.sql` (adds lease columns/indexes, sets `schema_phase='3'`), `004_queue_indexes.sql` (adds indexes, sets `schema_phase='4'`), `005_incident_analysis.sql` (creates incident-analysis table/indexes, sets `schema_phase='5'`), `006_notifications.sql` (creates notification outbox/delivery/audit tables, sets `schema_phase='6'`), `007_discord_hardening.sql` (adds leased delivery claims and persistent Discord command cursors, sets `schema_phase='7'`), `008_web_monitoring.sql` (creates web monitoring tables/indexes, sets `schema_phase='8'`), `009_web_monitoring_leases.sql` (adds monitor lease columns, sets `schema_phase='9'`), `010_web_monitoring_incident_analyses.sql` (creates incident-analysis table/indexes, sets `schema_phase='10'`), `011_notification_delivery_priority.sql` (adds delivery priority, backfills and de-duplicates existing deliveries, adds the unique delivery key, sets `schema_phase='11'`), `012_infra_monitoring.sql` (creates server/network monitoring tables/indexes, sets `schema_phase='12'`), `013_ai_extension.sql` (adds historical context indexes, recurring patterns, trend snapshots, and structured recommendations, sets `schema_phase='13'`).
+- `deploy/deploy.sh` stops `jarvis.service` and any installed `jarvis-discord.service`, creates a timestamped backup (including the DB) **before** running the migration validation step, then runs a validation using the staged new code environment (`.venv.next-<timestamp>`) that calls `Database.initialize()` against the live DB and asserts the final state below. **This means the live database may be migrated to the current M8.2.5 schema during that validation step, before the new application virtualenv is promoted and before the units are installed/enabled in the final swap sequence.** If a later deployment step fails after migration has succeeded, the on-disk DB can already be at schema version 13 while the running/installed application code is still an older version — that is an unsupported mixed state.
 
 **Final expected schema state after a successful upgrade:**
 
-- `PRAGMA user_version` = `12`.
+- `PRAGMA user_version` = `13`.
 - `PRAGMA integrity_check` = `ok`.
-- `app_meta` contains `schema_phase='12'` (and preserves pre-existing keys such as `initialized_by='jarvis-phase-1'`).
-- All twelve migration files `001_init.sql`, `002_github.sql`, `003_queue_lease.sql`, `004_queue_indexes.sql`, `005_incident_analysis.sql`, `006_notifications.sql`, `007_discord_hardening.sql`, `008_web_monitoring.sql`, `009_web_monitoring_leases.sql`, `010_web_monitoring_incident_analyses.sql`, `011_notification_delivery_priority.sql`, `012_infra_monitoring.sql` are present in the installed package's migrations directory.
-- Current tables exist: `app_meta`, `github_events`, `github_jobs`, `github_audit`, `github_incident_analyses`, `notification_events`, `notification_deliveries`, `notification_audit`, `discord_command_state`, `infra_targets`, `infra_target_state`, `infra_checks`, `infra_findings`, `infra_audit` (plus SQLite internal objects as normal).
+- `app_meta` contains `schema_phase='13'` (and preserves pre-existing keys such as `initialized_by='jarvis-phase-1'`).
+- All thirteen migration files `001_init.sql`, `002_github.sql`, `003_queue_lease.sql`, `004_queue_indexes.sql`, `005_incident_analysis.sql`, `006_notifications.sql`, `007_discord_hardening.sql`, `008_web_monitoring.sql`, `009_web_monitoring_leases.sql`, `010_web_monitoring_incident_analyses.sql`, `011_notification_delivery_priority.sql`, `012_infra_monitoring.sql`, `013_ai_extension.sql` are present in the installed package's migrations directory.
+- Current tables exist: `app_meta`, `github_events`, `github_jobs`, `github_audit`, `github_incident_analyses`, `notification_events`, `notification_deliveries`, `notification_audit`, `discord_command_state`, `infra_targets`, `infra_target_state`, `infra_checks`, `infra_findings`, `infra_audit`, `ai_recurring_patterns`, `ai_trend_snapshots`, `ai_recommendations` (plus SQLite internal objects as normal).
 
 **Recovery implications if migration succeeds but a later deployment step fails:**
 
 - Treat the automatic pre-deploy backup (taken at stop, before migration/rsync/deploy steps that change the deployed app) as the primary restore point for **full rollback** to the pre-upgrade state: restoring that backup's `var/lib/jarvis` (DB) together with matching `opt/jarvis` application files and `/etc/jarvis`/unit state as described in Rollback returns you to a coherent system only if you restore that consistent snapshot set.
-- **Restoring only old application code is insufficient after a successful schema upgrade.** The migrated SQLite database (user_version 12, Phase 2 plus M7/M8.1/M8.2.1 tables/columns, `schema_phase='12'`) is not a validated pair with older application code. Starting old code against a schema-12 DB can cause startup failures, runtime errors, or data corruption risks; always restore DB and application code (and config/unit as appropriate) together to a known-matching pair.
+- **Restoring only old application code is insufficient after a successful schema upgrade.** The migrated SQLite database (user_version 13, Phase 2 plus M7/M8.1/M8.2.1 tables/columns, `schema_phase='13'`) is not a validated pair with older application code. Starting old code against a schema-13 DB can cause startup failures, runtime errors, or data corruption risks; always restore DB and application code (and config/unit as appropriate) together to a known-matching pair.
 - If you must recover after partial deployment: follow the Rollback section carefully. Prefer restoring from the timestamped backup taken by `deploy.sh` for the same deployment attempt when the DB was included in that backup **at the pre-migration snapshot time** (the script backs up before running the migration validation that calls `initialize()`). Confirm checksums before restore.
 
 Manual migration check (reference):
@@ -280,10 +280,11 @@ expected = {
     "010_web_monitoring_incident_analyses.sql",
     "011_notification_delivery_priority.sql",
     "012_infra_monitoring.sql",
+    "013_ai_extension.sql",
 }
-assert version == 12
+assert version == 13
 assert integrity == "ok"
-assert phase == "12"
+assert phase == "13"
 assert expected <= migrations
 print(f"schema_version={version} integrity={integrity} schema_phase={phase}")
 connection.close()
@@ -293,8 +294,8 @@ REMOTE
 
 Expected result:
 
-- `schema_version=12 integrity=ok schema_phase=12`
-- all twelve migration files present in the installed package's migrations directory
+- `schema_version=13 integrity=ok schema_phase=13`
+- all thirteen migration files present in the installed package's migrations directory
 
 ## Discord bot (M8.2, template only)
 

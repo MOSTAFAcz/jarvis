@@ -192,9 +192,12 @@ def test_ollama_client_posts_local_json_request() -> None:
 
 
 def test_ollama_client_handles_timeout_and_invalid_response() -> None:
+    from jarvis.analysis.ollama import OllamaMaxRetriesError
+
     timeout_client = OllamaClient(
         base_url="http://127.0.0.1:11434",
         model="local-model",
+        max_retries=0,
         opener=FakeOpener(error=TimeoutError()),
     )
     with pytest.raises(OllamaTimeoutError) as timeout_error:
@@ -205,6 +208,7 @@ def test_ollama_client_handles_timeout_and_invalid_response() -> None:
         base_url="http://127.0.0.1:11434",
         model="local-model",
         max_response_bytes=8,
+        max_retries=0,
         opener=FakeOpener(raw=_envelope() + b" " * 64),
     )
     with pytest.raises(OllamaResponseError) as response_error:
@@ -214,10 +218,13 @@ def test_ollama_client_handles_timeout_and_invalid_response() -> None:
     socket_timeout_client = OllamaClient(
         base_url="http://127.0.0.1:11434",
         model="local-model",
+        max_retries=2,
+        base_retry_delay_seconds=0,
         opener=FakeOpener(error=TimeoutError()),
     )
-    with pytest.raises(OllamaTimeoutError):
+    with pytest.raises(OllamaMaxRetriesError) as retry_error:
         socket_timeout_client.generate(system=SYSTEM_PROMPT, prompt="analyze")
+    assert retry_error.value.attempts == 3
 
 
 def test_incident_analysis_is_persisted_once(settings: Settings) -> None:

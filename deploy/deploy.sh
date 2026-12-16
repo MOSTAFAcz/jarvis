@@ -645,17 +645,18 @@ expected = {
     "010_web_monitoring_incident_analyses.sql",
     "011_notification_delivery_priority.sql",
     "012_infra_monitoring.sql",
+    "013_ai_extension.sql",
 }
-assert version == 12, f"unexpected schema version: {version}"
+assert version == 13, f"unexpected schema version: {version}"
 assert integrity == "ok", f"integrity check failed: {integrity}"
-assert phase == "12", f"unexpected schema phase: {phase}"
+assert phase == "13", f"unexpected schema phase: {phase}"
 assert expected <= migrations, f"missing migrations: {sorted(expected - migrations)}"
 print(f"schema_version={version} integrity={integrity} schema_phase={phase}")
 connection.close()
 PY
 REMOTE
 )"
-[[ "$schema_info" == *"schema_version=12 integrity=ok schema_phase=12"* ]] || {
+[[ "$schema_info" == *"schema_version=13 integrity=ok schema_phase=13"* ]] || {
   echo "deploy aborted: unexpected post-migration schema: $schema_info" >&2
   exit 1
 }

@@ -56,11 +56,11 @@ tests/                       jednotkové, integrační a deploy behavior testy
 
 - Migrace jsou soubory `NNN_popis.sql` v `src/jarvis/database/migrations`.
 - `migrator.py` je aplikuje v pořadí, každý soubor v jedné transakci, a aktualizuje `PRAGMA user_version`.
-- `app_meta.schema_phase` se udržuje ručně v SQL; aktuální hodnota je `7`.
+- `app_meta.schema_phase` se udržuje ručně v SQL; aktuální hodnota je `13`.
 - Down-migrace neexistují. Při selhání se spoléhá na transakci souboru a deploy zálohu.
-- Nová migrace `008` musí:
+- Nová migrace `013` musí:
   - zachovat všechna existující data,
-  - mít test migrace z `7` na `8`,
+  - mít test migrace z `12` na `13`,
   - mít test selhání a rollbacku,
   - být přidána do seznamu očekávaných migrací v deploy skriptu a testech,
   - být zdokumentována v `02`, `05`, `07` a `PROJECT_STATUS.md`.

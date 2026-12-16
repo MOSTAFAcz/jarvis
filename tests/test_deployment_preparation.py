@@ -132,7 +132,8 @@ def test_deployment_documentation_lists_required_secrets_and_app_settings() -> N
         "bash -s",
         "sudo -u jarvis",
         "0640",
-        "schema_version=12 integrity=ok schema_phase=12",
+        "schema_version=13 integrity=ok schema_phase=13",
+        "013_ai_extension.sql",
         "installed package's migrations directory",
         "Four-hour stability window",
         "Twenty-four-hour soak",
@@ -187,6 +188,7 @@ def test_migration_chain_is_contiguous_and_current() -> None:
         "010_web_monitoring_incident_analyses.sql",
         "011_notification_delivery_priority.sql",
         "012_infra_monitoring.sql",
+        "013_ai_extension.sql",
     ]
     indexes = (migrations_dir / "004_queue_indexes.sql").read_text(encoding="utf-8")
     assert "CREATE INDEX IF NOT EXISTS idx_github_audit_delivery_outcome" in indexes
@@ -231,3 +233,8 @@ def test_migration_chain_is_contiguous_and_current() -> None:
     assert "ADD COLUMN priority" in priority
     assert "idx_notification_deliveries_unique_priority" in priority
     assert "UPDATE app_meta SET value = '11' WHERE key = 'schema_phase';" in priority
+    ai_ext = (migrations_dir / "013_ai_extension.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS ai_recurring_patterns" in ai_ext
+    assert "CREATE TABLE IF NOT EXISTS ai_trend_snapshots" in ai_ext
+    assert "CREATE TABLE IF NOT EXISTS ai_recommendations" in ai_ext
+    assert "UPDATE app_meta SET value = '13' WHERE key = 'schema_phase';" in ai_ext

@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
-from .models import SEVERITIES, AnalysisResult, AnalysisValidationError, parse_model_analysis
+from .models import (
+    ACTION_TYPES,
+    SEVERITIES,
+    AnalysisResult,
+    AnalysisValidationError,
+    ExtendedAnalysisResult,
+    Recommendation,
+    parse_extended_analysis,
+    parse_model_analysis,
+)
 from .ollama import (
     OllamaClient,
     OllamaError,
@@ -11,13 +20,19 @@ from .ollama import (
     OllamaTimeoutError,
     OllamaUnavailableError,
 )
-from .repository import IncidentAnalysis, analysis_count, load_analysis, save_analysis
+from .repository import (
+    IncidentAnalysis,
+    analysis_count,
+    load_analysis,
+    save_analysis,
+)
 from .service import IncidentAnalyzer
 
 __all__ = [
-    "SEVERITIES",
+    "ACTION_TYPES",
     "AnalysisResult",
     "AnalysisValidationError",
+    "ExtendedAnalysisResult",
     "IncidentAnalysis",
     "IncidentAnalyzer",
     "OllamaClient",
@@ -26,8 +41,11 @@ __all__ = [
     "OllamaResponseError",
     "OllamaTimeoutError",
     "OllamaUnavailableError",
+    "Recommendation",
+    "SEVERITIES",
     "analysis_count",
     "load_analysis",
+    "parse_extended_analysis",
     "parse_model_analysis",
     "save_analysis",
 ]

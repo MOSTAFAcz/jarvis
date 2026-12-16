@@ -482,7 +482,7 @@ def test_deploy_executes_real_script_with_discord_policy(
     combined = result.stdout + result.stderr
     assert result.returncode == 0, combined
     assert "deployment complete" in combined
-    assert "schema_version=12 integrity=ok schema_phase=12" in combined
+    assert "schema_version=13 integrity=ok schema_phase=13" in combined
     assert (
         sandbox / "opt/jarvis/src/jarvis/database/migrations/007_discord_hardening.sql"
     ).exists()
@@ -490,6 +490,7 @@ def test_deploy_executes_real_script_with_discord_policy(
         sandbox
         / "opt/jarvis/src/jarvis/database/migrations/011_notification_delivery_priority.sql"
     ).exists()
+    assert (sandbox / "opt/jarvis/src/jarvis/database/migrations/013_ai_extension.sql").exists()
     assert state["enabled"]["jarvis"] is True
     assert state["active"]["jarvis"] is True
     if discord_start == "true":

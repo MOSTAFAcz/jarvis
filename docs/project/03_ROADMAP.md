@@ -2,13 +2,13 @@
 
 ## Výchozí bod
 
-- Datum ověření: 2026-12-15.
-- Branch: `wp/13-production-stabilization` v worktree `/tmp/wp14-staging` (base `a66bf71` = notification fix + WP-12).
-- Commit: `a66bf71` (notification fix schema 11) + WP-12 merge + WP-13/WP-14 uncommitted changes.
-- Schema: 12 (`user_version=12`, `app_meta.schema_phase='12'` v worktree). Main baseline: schema 11.
-- Lokální testy: **581 passed, 1 warning** (exit 0).
-- Pi: release nenasazen, žádné SSH volání nebylo provedeno; lokální WP-08 deployment rehearsal 50/50 PASS.
-- Playbook: soubory `00`–`09`, `ADR.md` a `PROJECT_STATUS.md` aktualizovány pro WP-13/WP-14.
+- Datum ověření: 2026-12-16.
+- Branch: `wp/15-ai-extension-integration` v worktree `/home/chlup/jarvis-wp15` (base `5505c3278e930da38bd5ba235086086a8d8916d1` = notification fix + WP-14).
+- Commit: `5505c3278e930da38bd5ba235086086a8d8916d1` (includes notification fix schema 11, WP-12 web monitoring, WP-14 infra monitoring schema 12) + WP-15 AI extension changes (uncommitted).
+- Schema: 13 (`user_version=13`, `app_meta.schema_phase='13'` v worktree). Remote `main` remains at `f209abd` (schema 7).
+- Lokální testy: pending full validation.
+- Pi: release nenasazen, žádné SSH volání nebylo provedeno.
+- Playbook: soubory `00`–`09`, `ADR.md` a `PROJECT_STATUS.md` aktualizovány pro WP-15 integraci.
 
 ## Cílový systém
 
@@ -205,3 +205,10 @@ Rozhodnutí WP-03: žádný z níže uvedených dluhů se nepřesouvá do WP-03 
 - **Provedeno:** migration `012_infra_monitoring.sql` (phase 12), `infra_monitoring` package (host/TCP/DNS/ICMP/service probes, threshold evaluation, dedupe/outbox, lease-safe worker, bootstrap, retention), read-only `/infra/admin/*`, config/lifecycle/router/retention/deploy wiring, tests.
 - **Kritický konflikt:** migration number **012** follows notification fix `011`; both isolated. Safe sequential plan: merge notification fix as 011 first; then WP-14 as 012 (already done here); preserve both histories; rerun full suite.
 - **Blokátory:** integration order decision; Pi SSH; explicit commit/push approval.
+
+### WP-15 – AI extension (historical context, recurring incidents, trends, recommendations)
+
+- **Stav:** integrační větev `wp/15-ai-extension-integration` v `/home/chlup/jarvis-wp15`, změnové sady připraveny, **necommitnuté**.
+- **Provedeno:** migrace `013_ai_extension.sql` (phase 13), přidány tabulky `ai_recurring_patterns`, `ai_trend_snapshots`, `ai_recommendations` a indexy na `github_incident_analyses`; rozšíření modelů, kontextu, Ollama klienta, repository, service; cílené testy v `tests/test_ai_extension.py` (migrace 013, historický kontext, doporučení, Ollama timeout/retry, idempotentnost).
+- **Konflikty:** stará WP-15 migrace `008_ai_extension.sql` konfliktovala s existující `008_web_monitoring.sql` – vyřešeno přejmenováním na `013` a aktualizací chain na 001–013.
+- **Blokátory:** žádné technické; čeká na plnou validaci (pytest, ruff, git diff --check, bash -n deploy skripty, migrační upgrade 12→13, zachování dat, idempotentní rerun) a schválení commit/publish.
