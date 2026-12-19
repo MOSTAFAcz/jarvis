@@ -228,3 +228,176 @@ def test_full_migration_chain_keeps_user_version_and_schema_phase_consistent(
     finally:
         con.close()
 
+
+def test_migrate_idempotent_create_index_if_not_exists(tmp_path: Path) -> None:
+    # Reproduce idempotent re-run with CREATE INDEX IF NOT EXISTS (index already exists).
+    db_path = tmp_path / "db.sqlite"
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("CREATE TABLE app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        con.execute("INSERT INTO app_meta(key,value) VALUES('initialized_by','x')")
+        con.execute("PRAGMA user_version = 1")
+        con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, col TEXT)")
+        con.commit()
+    finally:
+        con.close()
+
+    mig_dir = tmp_path / "migs"
+    mig_dir.mkdir()
+    (mig_dir / "002_add_index.sql").write_text(
+        "CREATE INDEX IF NOT EXISTS idx_t_col ON t(col);\n"
+        "UPDATE app_meta SET value = '2' WHERE key = 'schema_phase';\n",
+        encoding="utf-8",
+    )
+
+    con = sqlite3.connect(db_path)
+    try:
+        migrate(con, mig_dir)
+        assert current_version(con) == 2
+        # idempotent re-run: index already exists, must not raise
+        migrate(con, mig_dir)
+        assert current_version(con) == 2
+    finally:
+        con.close()
+
+
+def test_migrate_create_table_without_if_not_exists_rolls_back(tmp_path: Path) -> None:
+    # Reproduce: CREATE TABLE without IF NOT EXISTS on existing table → rollback.
+    db_path = tmp_path / "db.sqlite"
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("CREATE TABLE app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        con.execute("INSERT INTO app_meta(key,value) VALUES('initialized_by','x')")
+        con.execute("PRAGMA user_version = 1")
+        con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+        con.commit()
+    finally:
+        con.close()
+
+    mig_dir = tmp_path / "migs"
+    mig_dir.mkdir()
+    (mig_dir / "002_dup_table.sql").write_text(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY);\n"
+        "UPDATE app_meta SET value = '2' WHERE key = 'schema_phase';\n",
+        encoding="utf-8",
+    )
+
+    con = sqlite3.connect(db_path)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            migrate(con, mig_dir)
+        assert current_version(con) == 1
+        # rollback preserved prior state
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "t" in tables
+    finally:
+        con.close()
+
+
+def test_migrate_create_index_without_if_not_exists_rolls_back(tmp_path: Path) -> None:
+    # Reproduce: CREATE INDEX without IF NOT EXISTS on existing index → rollback.
+    db_path = tmp_path / "db.sqlite"
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("CREATE TABLE app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        con.execute("INSERT INTO app_meta(key,value) VALUES('initialized_by','x')")
+        con.execute("PRAGMA user_version = 1")
+        con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, col TEXT)")
+        con.execute("CREATE INDEX idx_t_col ON t(col)")
+        con.commit()
+    finally:
+        con.close()
+
+    mig_dir = tmp_path / "migs"
+    mig_dir.mkdir()
+    (mig_dir / "002_dup_index.sql").write_text(
+        "CREATE INDEX idx_t_col ON t(col);\n"
+        "UPDATE app_meta SET value = '2' WHERE key = 'schema_phase';\n",
+        encoding="utf-8",
+    )
+
+    con = sqlite3.connect(db_path)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            migrate(con, mig_dir)
+        assert current_version(con) == 1
+    finally:
+        con.close()
+
+
+def test_migrate_alter_table_add_column_duplicate_is_idempotent(tmp_path: Path) -> None:
+    # Reproduce: ALTER TABLE ADD COLUMN where column already exists → idempotent (caught).
+    db_path = tmp_path / "db.sqlite"
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("CREATE TABLE app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        con.execute("INSERT INTO app_meta(key,value) VALUES('initialized_by','x')")
+        con.execute("PRAGMA user_version = 1")
+        con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, col TEXT)")
+        con.commit()
+    finally:
+        con.close()
+
+    mig_dir = tmp_path / "migs"
+    mig_dir.mkdir()
+    (mig_dir / "002_add_col.sql").write_text(
+        "ALTER TABLE t ADD COLUMN col TEXT;\n"
+        "UPDATE app_meta SET value = '2' WHERE key = 'schema_phase';\n",
+        encoding="utf-8",
+    )
+
+    con = sqlite3.connect(db_path)
+    try:
+        migrate(con, mig_dir)
+        assert current_version(con) == 2
+        # idempotent re-run: column already exists, must not raise
+        migrate(con, mig_dir)
+        assert current_version(con) == 2
+    finally:
+        con.close()
+
+
+def test_upgrade_schema_10_to_13(tmp_path: Path) -> None:
+    # Reproduce: upgrade from schema 10 to schema 13 (Pi pre-deploy state).
+    # Build schema 10 using real migrations 001-010, then upgrade to 13.
+    db_path = tmp_path / "db.sqlite"
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("PRAGMA user_version = 0")
+        con.commit()
+    finally:
+        con.close()
+
+    repo_migs = Path(__file__).resolve().parents[1] / "src/jarvis/database/migrations"
+    v10_dir = tmp_path / "migs_v10"
+    v10_dir.mkdir()
+    for f in sorted(repo_migs.glob("*.sql")):
+        n = int(f.name.split("_", 1)[0])
+        if n <= 10:
+            shutil.copy2(f, v10_dir / f.name)
+
+    con = sqlite3.connect(db_path)
+    try:
+        migrate(con, v10_dir)
+        assert current_version(con) == 10
+        phase = con.execute("SELECT value FROM app_meta WHERE key='schema_phase'").fetchone()[0]
+        assert phase == "10"
+    finally:
+        con.close()
+
+    # Upgrade to 13 using full migration set
+    con = sqlite3.connect(db_path)
+    try:
+        migrate(con, repo_migs)
+        assert current_version(con) == 13
+        phase = con.execute("SELECT value FROM app_meta WHERE key='schema_phase'").fetchone()[0]
+        assert phase == "13"
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "ai_recurring_patterns" in tables
+        assert "ai_trend_snapshots" in tables
+        assert "ai_recommendations" in tables
+        assert "infra_targets" in tables
+        assert "infra_checks" in tables
+    finally:
+        con.close()
+

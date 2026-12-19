@@ -7,9 +7,9 @@ Last verified: 2026-12-16 (local only; no Pi access).
 | Položka | Stav |
 |---|---|
 | Worktree / branch | `/home/chlup/jarvis-wp15`, branch `wp/15-ai-extension-integration` (base `5505c3278e930da38bd5ba235086086a8d8916d1` = notification fix + WP-14) |
-| Main baseline | `f209abd` (initial); integration target `5505c32` includes notification fix (schema 11), WP-12 web monitoring, WP-14 infra monitoring (schema 12) |
-| WP-15 commits | **None** (uncommitted working-tree changes prepared for WP-15 AI extension integration) |
-| Schema (this worktree) | 13 (`user_version=13`, `app_meta.schema_phase='13'`) via migrations 001–013 incl. `013_ai_extension.sql`. Remote `main` remains at `f209abd` (schema 7). |
+| Main baseline | `f209abd` (initial); current main `5880539` includes notification fix (schema 11), WP-12 web monitoring, WP-14 infra monitoring (schema 12), WP-15 AI extension (schema 13) |
+| WP-15 commits | **Committed and merged into main** (`29ea26c` feat(wp15), merge `5880539`) |
+| Schema (this worktree) | 13 (`user_version=13`, `app_meta.schema_phase='13'`) via migrations 001–013 incl. `013_ai_extension.sql`. Remote `main` at `5880539` (schema 13). |
 | Lokální testy (worktree) | `bash -n deploy/deploy.sh` OK; `.venv/bin/python -m ruff check src tests` OK; `git diff --check` OK; `PYTHONPATH=/home/chlup/jarvis-wp15/src /home/chlup/jarvis/.venv/bin/python -m pytest -q` → **635 passed, 1 warning** (StarletteDeprecationWarning), exit 0 |
 | Raspberry Pi | NOT verified. SSH `chlup@jarvis` failed (`Permission denied (publickey,password)`); no live checks, no deploy/restart, no production config change. |
 | Externí API / secrets | No live GitHub/Discord/Ollama calls. No real credentials added. |
@@ -18,7 +18,7 @@ Last verified: 2026-12-16 (local only; no Pi access).
 
 - WP-12 web monitoring baseline present from main (schema 11, read-only `/web/admin`, worker/pipeline, outbox integration).
 - **WP-13 production stabilization (docs/verification only):** stale schema/deploy docs reconciled to schema 12 chain; added `docs/project/WP-13_PRODUCTION_STABILIZATION.md`; local gates run.
-- **WP-14 server/network monitoring (local, not deployed):** additive migration `012_infra_monitoring.sql`; `jarvis.infra_monitoring` package (host/TCP/DNS/ICMP/systemd-service probes, threshold evaluation, dedupe/outbox findings, lease-safe worker, bootstrap, retention); read-only local admin API `/infra/admin/*`; config/env validation; lifecycle wiring; deploy script/README updated for schema 12. Feature is default OFF.
+- **WP-14 server/network monitoring (local, not deployed):** additive migration `012_infra_monitoring.sql`; `jarvis.infra_monitoring` package (host/TCP/DNS/ICMP/systemd-service probes, threshold evaluation, dedupe/outbox findings, lease-safe worker, bootstrap, retention); read-only local admin API `/infra/admin/*`; config/env validation; lifecycle wiring; deploy script/README updated for schema 13. Feature is default OFF.
 - **WP-15 AI extension (prepared for integration):** migration `013_ai_extension.sql` (phase 13) adding historical context indexes, recurring patterns, trend snapshots, and structured recommendations; analysis module enhancements (context, models, Ollama client, repository, service); targeted tests in `tests/test_ai_extension.py` covering migration 13, historical context, recommendations, Ollama timeout/retry, and idempotency; deploy script/README/docs updated for schema 13 chain 001–013.
 
 ## Migration conflict (critical) – RESOLVED on integration branch
@@ -30,8 +30,8 @@ Last verified: 2026-12-16 (local only; no Pi access).
 ## Open / blocked
 
 - Pi production verification blocked (no SSH creds).
-- Notification escalation fix not pushed/merged to main (awaiting explicit approval); available on `fix/notification-escalation-idempotency`.
-- WP-15 integration changes prepared but not committed (awaiting full validation and explicit approval for commit/publish).
+- Notification escalation fix merged into main (`5880539`), available on `fix/notification-escalation-idempotency`.
+- WP-15 integration committed and merged into main (`5880539`), schema 13 chain 001–013 validated locally.
 - Git Publish Helper not available on target branch (only on `chore/git-publish-helper-integration`); publish will require manual push approval.
 - Technické logy 30 dní: policy only, no automated rotation.
 - Discord exactly-once not guaranteed.

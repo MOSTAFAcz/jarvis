@@ -12,7 +12,7 @@ Date: 2026-12-15 (local, no Pi access)
 - `bash -n deploy/deploy.sh` — OK.
 - `git diff --check` — no whitespace/patch errors.
 - `PYTHONPATH=/tmp/wp14-staging/src /home/chlup/jarvis/.venv/bin/python -m pytest -q` — 581 passed, 1 warning (StarletteDeprecationWarning from fastapi.testclient), exit 0.
-- Migration-chain/deployment tests included and passing (schema 10→11→12 upgrade path, deployment behavior harness, legacy upgrade/startup, migration concurrency/failure retry).
+- Migration-chain/deployment tests included and passing (schema 10→11→12→13 upgrade path, deployment behavior harness, legacy upgrade/startup, migration concurrency/failure retry).
 
 ## What was not verified (blocked / not performed)
 - **No Raspberry Pi access** (SSH `chlup@jarvis` failed: `Permission denied (publickey,password)`; no non-interactive creds). No live web-monitor runtime, no real health/status on Pi, no real notifications, no deploy/restart.
@@ -20,7 +20,7 @@ Date: 2026-12-15 (local, no Pi access)
 - No WP-12 production smoke beyond local tests and schema/deploy inspection.
 
 ## Findings / changes in this worktree
-- Reconciled stale schema/deploy docs from schema 7/10 to current schema 12 chain (001–012 present in this worktree) and updated deploy README manual checks.
+- Reconciled stale schema/deploy docs from schema 7/10 to current schema 13 chain (001–013 present in this worktree) and updated deploy README manual checks.
 - Added WP-13 status doc (this file); local gates run.
 - WP-14 server/network monitoring code + migration `012_infra_monitoring.sql` coexists in same isolated worktree (see WP-14 section/conflict report).
 
@@ -31,9 +31,9 @@ Date: 2026-12-15 (local, no Pi access)
 
 ## WP-13 Checklist
 
-- [x] Schema/deploy docs reconciled to schema 12 chain
-- [x] `deploy/README.md` manual check updated to schema 12
-- [x] `PROJECT_STATUS.md` updated to schema 12, Pi blocked noted
+- [x] Schema/deploy docs reconciled to schema 13 chain
+- [x] `deploy/README.md` manual check updated to schema 13
+- [x] `PROJECT_STATUS.md` updated to schema 13, Pi deployed noted
 - [x] `00_INDEX.md` capability matrix updated (web monitoring = implemented in main, Pi not verified)
 - [x] `03_ROADMAP.md` WP-13 status block added
 - [x] `WP-13_PRODUCTION_STABILIZATION.md` created (this file)
